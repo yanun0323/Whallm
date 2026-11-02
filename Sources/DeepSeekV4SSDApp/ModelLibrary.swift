@@ -199,6 +199,7 @@ enum ModelOperationPhase: Equatable {
 struct ModelOperationProgress: Equatable {
   let completedBytes: UInt64
   let totalBytes: UInt64
+  let receivedBytes: UInt64?
   let bytesPerSecond: Double?
   let estimatedSecondsRemaining: Double?
 
@@ -260,6 +261,7 @@ final class ModelLibrary: ObservableObject {
   private let defaults: UserDefaults
   private var operationTask: Task<Void, Never>?
   private var downloadStart: ContinuousClock.Instant?
+  private var lastReportedDownloadedBytes: UInt64 = 0
   private var partialAllocatedBytesByModel: [String: UInt64] = [:]
 
   init(defaults: UserDefaults = .standard) {
@@ -1029,6 +1031,7 @@ final class ModelLibrary: ObservableObject {
           self?.operationProgress = ModelOperationProgress(
             completedBytes: progress.checkedBytes,
             totalBytes: progress.totalBytes,
+            receivedBytes: nil,
             bytesPerSecond: nil,
             estimatedSecondsRemaining: nil
           )
@@ -1043,9 +1046,14 @@ final class ModelLibrary: ObservableObject {
   }
 
   private func updateRepackProgress(_ progress: RepackProgress, phase: ModelOperationPhase) {
+    if let previous = operationProgress,
+      progress.copiedBytes < previous.completedBytes
+        || progress.downloadedBytes < lastReportedDownloadedBytes
+    { return }
     if operationPhase != phase { operationPhase = phase }
     let now = ContinuousClock.now
     if progress.downloadedBytes > 0, downloadStart == nil { downloadStart = now }
+    lastReportedDownloadedBytes = progress.downloadedBytes
     let speed = downloadStart.map {
       let elapsed = Self.seconds(from: $0.duration(to: now))
       return elapsed > 0 ? Double(progress.downloadedBytes) / elapsed : 0
@@ -1056,6 +1064,7 @@ final class ModelLibrary: ObservableObject {
     operationProgress = ModelOperationProgress(
       completedBytes: progress.copiedBytes,
       totalBytes: progress.totalBytes,
+      receivedBytes: progress.downloadedBytes,
       bytesPerSecond: speed,
       estimatedSecondsRemaining: speed.flatMap { $0 > 0 ? Double(remaining) / $0 : nil }
     )
@@ -1067,6 +1076,7 @@ final class ModelLibrary: ObservableObject {
     operationProgress = nil
     downloadModelKind = nil
     downloadStart = nil
+    lastReportedDownloadedBytes = 0
     refreshPreflight()
   }
 

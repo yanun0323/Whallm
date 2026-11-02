@@ -1,17 +1,117 @@
 import CryptoKit
 import Foundation
 
+private final class DownloadProgressTracker: @unchecked Sendable {
+  private struct Transfer {
+    var received: UInt64 = 0
+    var written: UInt64 = 0
+  }
+
+  private let lock = NSLock()
+  private let totalBytes: UInt64
+  private let progress: (@Sendable (RepackProgress) -> Void)?
+  private var copiedBytes: UInt64
+  private var downloadedBytes: UInt64
+  private var active: [Int: Transfer] = [:]
+
+  init(copiedBytes: UInt64, downloadedBytes: UInt64, totalBytes: UInt64,
+    progress: (@Sendable (RepackProgress) -> Void)?)
+  {
+    self.copiedBytes = copiedBytes
+    self.downloadedBytes = downloadedBytes
+    self.totalBytes = totalBytes
+    self.progress = progress
+  }
+
+  func received(batch: Int, bytes: UInt64) {
+    let update = lock.withLock { () -> RepackProgress? in
+      var transfer = active[batch] ?? Transfer()
+      guard bytes > transfer.received else { return nil }
+      transfer.received = bytes
+      active[batch] = transfer
+      return snapshot()
+    }
+    if let update { progress?(update) }
+  }
+
+  func wrote(batch: Int, copiedBytes: UInt64, downloadedBytes: UInt64) {
+    let update = lock.withLock {
+      var transfer = active[batch] ?? Transfer()
+      transfer.written += downloadedBytes
+      transfer.received = max(transfer.received, transfer.written)
+      active[batch] = transfer
+      self.copiedBytes += copiedBytes
+      self.downloadedBytes += downloadedBytes
+      return snapshot()
+    }
+    progress?(update)
+  }
+
+  func staged(batch: Int, downloadedBytes: UInt64) {
+    let update = lock.withLock {
+      active.removeValue(forKey: batch)
+      self.downloadedBytes += downloadedBytes
+      return snapshot()
+    }
+    progress?(update)
+  }
+
+  func copied(_ bytes: UInt64) {
+    let update = lock.withLock {
+      copiedBytes += bytes
+      return snapshot()
+    }
+    progress?(update)
+  }
+
+  func finished(batch: Int) {
+    lock.withLock { active.removeValue(forKey: batch) }
+  }
+
+  private func snapshot() -> RepackProgress {
+    let inFlight = active.values.reduce(UInt64(0)) { $0 + $1.received - $1.written }
+    return RepackProgress(
+      copiedBytes: copiedBytes,
+      downloadedBytes: downloadedBytes + inFlight,
+      totalBytes: totalBytes)
+  }
+}
+
+enum StagingCapacity {
+  static let safetyMargin: UInt64 = 1 * 1_024 * 1_024 * 1_024
+
+  static func budget(
+    available: UInt64, temporaryAvailable: UInt64,
+    installedBytes: UInt64, allocatedBytes: UInt64
+  ) -> UInt64? {
+    let remaining = installedBytes > allocatedBytes ? installedBytes - allocatedBytes : 0
+    guard available > remaining else { return nil }
+    let headroom = min(available - remaining, temporaryAvailable)
+    return headroom > safetyMargin ? headroom - safetyMargin : nil
+  }
+
+  static func canPrefetch(current: UInt64, next: UInt64, budget: UInt64) -> Bool {
+    current <= budget && next <= budget - current
+  }
+}
+
 struct Repacker {
   private let source: any CheckpointSource
   private let chunkSize: UInt64 = 8 * 1_024 * 1_024
   private let conversionBatchSize: UInt64 = 64 * 1_024 * 1_024
   private let mergeGap: UInt64 = 64 * 1_024
   private let receiptBatchSize = 256
-  private let downloadConcurrency = 8
   private let conversionConcurrency = 2
 
   init(source: any CheckpointSource) {
-    self.source = source
+    if let huggingFace = source as? HuggingFaceSource,
+      huggingFace.modelID.hasPrefix("deepseek-ai/DeepSeek-V4.1-Flash"),
+      let runtime = XetRuntime.current(), XetRuntime.hasReadToken()
+    {
+      self.source = XetCheckpointSource(base: huggingFace, runtime: runtime)
+    } else {
+      self.source = source
+    }
   }
 
   func run(
@@ -81,42 +181,128 @@ struct Repacker {
           position = end
         }
       }
-      try await withThrowingTaskGroup(of: DownloadedChunk.self) { group in
-        var iterator = pending.makeIterator()
-        for _ in 0..<min(downloadConcurrency, pending.count) {
-          guard let work = iterator.next() else { break }
-          group.addTask { DownloadedChunk(work: work, data: try await read(work)) }
+      progress?(RepackProgress(
+        copiedBytes: copied,
+        downloadedBytes: downloadedBytes,
+        totalBytes: plan.checkpointTensorBytes))
+      let batches = makeDownloadBatches(pending, maxBytes: source.downloadBatchSize)
+      let transferProgress = DownloadProgressTracker(
+        copiedBytes: copied, downloadedBytes: downloadedBytes,
+        totalBytes: plan.checkpointTensorBytes, progress: progress)
+      let sourceEnds = Dictionary(grouping: plan.copies, by: \.sourceFile).mapValues { copies in
+        copies.map { $0.sourceOffset + $0.length }.max() ?? 0
+      }
+      let shardGroups = Dictionary(grouping: batches, by: \.sourceFile)
+        .sorted { $0.key < $1.key }
+        .enumerated().map { index, entry in
+          StagedBatchGroup(
+            id: index, path: entry.key, batches: entry.value,
+            estimatedBytes: (sourceEnds[entry.key] ?? 0) + 64 * 1_024 * 1_024)
         }
-        while let downloaded = try await group.next() {
-          let work = downloaded.work
-          let written = try write(
-            data: downloaded.data,
-            span: work.span,
-            range: work.range,
-            handles: handles,
-            dirtyFiles: &dirtyFiles
-          )
-          copied += written.bytes
-          downloadedBytes += written.bytes
-          receipt?.completed[work.id] = written.digest
-          pendingReceiptCount += 1
-          progress?(
-            RepackProgress(
-              copiedBytes: copied,
-              downloadedBytes: downloadedBytes,
-              totalBytes: plan.checkpointTensorBytes
-            ))
-          if pendingReceiptCount == receiptBatchSize, let receipt {
-            try persist(
-              receipt: receipt,
-              handles: handles,
-              dirtyFiles: &dirtyFiles,
-              receiptURL: receiptURL
-            )
-            pendingReceiptCount = 0
+      if let staged = source as? any StagedCheckpointSource,
+        let budget = stagingBudget(plan: plan, parent: parent, partial: partial),
+        shardGroups.allSatisfy({ $0.estimatedBytes <= budget })
+      {
+        try await withThrowingTaskGroup(of: StagedGroupResult.self) { group in
+          var iterator = shardGroups.makeIterator()
+          if let first = iterator.next() {
+            group.addTask {
+              StagedGroupResult(group: first, bytes: try await staged.stage(path: first.path) {
+                transferProgress.received(batch: first.id, bytes: $0)
+              })
+            }
           }
-          if let next = iterator.next() {
-            group.addTask { DownloadedChunk(work: next, data: try await read(next)) }
+          while let ready = try await group.next() {
+            let next = iterator.next()
+            let prefetch = next.map {
+              StagingCapacity.canPrefetch(
+                current: ready.group.estimatedBytes, next: $0.estimatedBytes,
+                budget: budget)
+            } ?? false
+            if prefetch, let next {
+              group.addTask {
+                StagedGroupResult(group: next, bytes: try await staged.stage(path: next.path) {
+                  transferProgress.received(batch: next.id, bytes: $0)
+                })
+              }
+            }
+            downloadedBytes += ready.bytes
+            transferProgress.staged(batch: ready.group.id, downloadedBytes: ready.bytes)
+            for batch in ready.group.batches {
+              let data = try await read(path: batch.sourceFile, range: batch.range)
+              guard UInt64(data.count) == batch.range.count else {
+                throw RepackError.badResponse("incomplete staged checkpoint batch for \(batch.sourceFile)")
+              }
+              for work in batch.works {
+                try Task.checkCancellation()
+                let offset = Int(work.range.lowerBound - batch.range.lowerBound)
+                let length = Int(work.range.count)
+                let chunk = batch.works.count == 1
+                  ? data : Data(data[offset..<(offset + length)])
+                let written = try write(
+                  data: chunk, span: work.span, range: work.range,
+                  handles: handles, dirtyFiles: &dirtyFiles)
+                copied += written.bytes
+                receipt?.completed[work.id] = written.digest
+                pendingReceiptCount += 1
+                transferProgress.copied(written.bytes)
+                if pendingReceiptCount == receiptBatchSize, let receipt {
+                  try persist(
+                    receipt: receipt, handles: handles,
+                    dirtyFiles: &dirtyFiles, receiptURL: receiptURL)
+                  pendingReceiptCount = 0
+                }
+              }
+            }
+            await staged.release(path: ready.group.path)
+            if !prefetch, let next {
+              group.addTask {
+                StagedGroupResult(group: next, bytes: try await staged.stage(path: next.path) {
+                  transferProgress.received(batch: next.id, bytes: $0)
+                })
+              }
+            }
+          }
+        }
+      } else {
+        try await withThrowingTaskGroup(of: DownloadedBatch.self) { group in
+          var iterator = batches.makeIterator()
+          for _ in 0..<min(source.downloadConcurrency, batches.count) {
+            guard let batch = iterator.next() else { break }
+            group.addTask {
+              DownloadedBatch(batch: batch, data: try await read(batch, progress: transferProgress))
+            }
+          }
+          while let downloaded = try await group.next() {
+            if let next = iterator.next() {
+              group.addTask {
+                DownloadedBatch(batch: next, data: try await read(next, progress: transferProgress))
+              }
+            }
+            for work in downloaded.batch.works {
+              try Task.checkCancellation()
+              let offset = Int(work.range.lowerBound - downloaded.batch.range.lowerBound)
+              let length = Int(work.range.count)
+              let chunk = downloaded.batch.works.count == 1
+                ? downloaded.data : Data(downloaded.data[offset..<(offset + length)])
+              let written = try write(
+                data: chunk, span: work.span, range: work.range,
+                handles: handles, dirtyFiles: &dirtyFiles)
+              copied += written.bytes
+              downloadedBytes += UInt64(work.range.count)
+              receipt?.completed[work.id] = written.digest
+              pendingReceiptCount += 1
+              transferProgress.wrote(
+                batch: downloaded.batch.id, copiedBytes: written.bytes,
+                downloadedBytes: UInt64(work.range.count))
+              if pendingReceiptCount == receiptBatchSize, let receipt {
+                try persist(
+                  receipt: receipt, handles: handles,
+                  dirtyFiles: &dirtyFiles, receiptURL: receiptURL)
+                pendingReceiptCount = 0
+              }
+            }
+            transferProgress.finished(batch: downloaded.batch.id)
           }
         }
       }
@@ -256,8 +442,10 @@ struct Repacker {
       )
       try fileManager.removeItem(at: receiptURL)
       try fileManager.moveItem(at: partial, to: output)
+      if let staged = source as? any StagedCheckpointSource { await staged.releaseAll() }
       return manifest
     } catch {
+      if let staged = source as? any StagedCheckpointSource { await staged.releaseAll() }
       if let receipt {
         try? persist(
           receipt: receipt,
@@ -849,13 +1037,103 @@ struct Repacker {
     let id: String
   }
 
-  private struct DownloadedChunk: Sendable {
-    let work: WorkChunk
+  private struct WorkBatch: Sendable {
+    let id: Int
+    let sourceFile: String
+    var range: Range<UInt64>
+    var works: [WorkChunk]
+  }
+
+  private struct DownloadedBatch: Sendable {
+    let batch: WorkBatch
     let data: Data
   }
 
-  private func read(_ work: WorkChunk) async throws -> Data {
-    try await read(path: work.span.sourceFile, range: work.range)
+  private struct StagedBatchGroup: Sendable {
+    let id: Int
+    let path: String
+    let batches: [WorkBatch]
+    let estimatedBytes: UInt64
+  }
+
+  private struct StagedGroupResult: Sendable {
+    let group: StagedBatchGroup
+    let bytes: UInt64
+  }
+
+  private func stagingBudget(plan: RepackPlan, parent: URL, partial: URL) -> UInt64? {
+    guard plan.expertConversions?.isEmpty ?? true,
+      let available = try? parent.resourceValues(
+        forKeys: [.volumeAvailableCapacityForImportantUsageKey]
+      ).volumeAvailableCapacityForImportantUsage,
+      available >= 0,
+      let temporaryAvailable = try? FileManager.default.temporaryDirectory.resourceValues(
+        forKeys: [.volumeAvailableCapacityForImportantUsageKey]
+      ).volumeAvailableCapacityForImportantUsage,
+      temporaryAvailable >= 0,
+      let allocated = allocatedBytes(at: partial)
+    else { return nil }
+    return StagingCapacity.budget(
+      available: UInt64(available), temporaryAvailable: UInt64(temporaryAvailable),
+      installedBytes: plan.installedBytes, allocatedBytes: allocated)
+  }
+
+  private func allocatedBytes(at root: URL) -> UInt64? {
+    let keys: Set<URLResourceKey> = [.isRegularFileKey, .totalFileAllocatedSizeKey]
+    guard let enumerator = FileManager.default.enumerator(
+      at: root, includingPropertiesForKeys: Array(keys)) else { return nil }
+    var total: UInt64 = 0
+    for case let url as URL in enumerator {
+      guard let values = try? url.resourceValues(forKeys: keys) else { return nil }
+      if values.isRegularFile == true {
+        guard let size = values.totalFileAllocatedSize, size >= 0 else { return nil }
+        total += UInt64(size)
+      }
+    }
+    return total
+  }
+
+  private func read(_ batch: WorkBatch, progress: DownloadProgressTracker) async throws -> Data {
+    var lastError: Error?
+    for attempt in 0..<3 {
+      do {
+        let data = try await source.data(path: batch.sourceFile, range: batch.range) { bytes in
+          progress.received(batch: batch.id, bytes: bytes)
+        }
+        guard UInt64(data.count) == batch.range.count else {
+          throw RepackError.badResponse("incomplete checkpoint batch for \(batch.sourceFile)")
+        }
+        progress.received(batch: batch.id, bytes: UInt64(data.count))
+        return data
+      } catch is CancellationError {
+        throw CancellationError()
+      } catch {
+        lastError = error
+        if attempt < 2 {
+          try await Task.sleep(for: .milliseconds(500 * (attempt + 1)))
+        }
+      }
+    }
+    throw lastError ?? RepackError.badResponse("checkpoint batch request failed")
+  }
+
+  private func makeDownloadBatches(_ works: [WorkChunk], maxBytes: UInt64) -> [WorkBatch] {
+    var batches: [WorkBatch] = []
+    for work in works {
+      if let lastIndex = batches.indices.last,
+        batches[lastIndex].sourceFile == work.span.sourceFile,
+        batches[lastIndex].range.upperBound == work.range.lowerBound,
+        work.range.upperBound - batches[lastIndex].range.lowerBound <= maxBytes
+      {
+        batches[lastIndex].range = batches[lastIndex].range.lowerBound..<work.range.upperBound
+        batches[lastIndex].works.append(work)
+      } else {
+        batches.append(WorkBatch(
+          id: batches.count, sourceFile: work.span.sourceFile,
+          range: work.range, works: [work]))
+      }
+    }
+    return batches
   }
 
   private func makeSpans(_ copies: [TensorCopy]) -> [SourceSpan] {
