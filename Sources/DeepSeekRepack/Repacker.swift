@@ -1,5 +1,8 @@
 import CryptoKit
+import Darwin
 import Foundation
+
+private let dsparkInstallLockFilename = ".dspark-install.lock"
 
 private final class DownloadProgressTracker: @unchecked Sendable {
   private struct Transfer {
@@ -118,7 +121,8 @@ struct Repacker {
     plan: RepackPlan,
     output: URL,
     progress: (@Sendable (RepackProgress) -> Void)?,
-    companions requestedCompanions: [CompanionFile]? = nil
+    companions requestedCompanions: [CompanionFile]? = nil,
+    dsparkInstallBytes: UInt64? = nil
   ) async throws -> InstalledManifest {
     let fileManager = FileManager.default
     let output = output.standardizedFileURL
@@ -152,6 +156,7 @@ struct Repacker {
       var downloadedBytes: UInt64 = 0
       var pendingReceiptCount = 0
       var pending: [WorkChunk] = []
+      var checkedChunks = 0
       for span in makeSpans(plan.copies) {
         var position = span.start
         while position < span.end {
@@ -169,26 +174,37 @@ struct Repacker {
           if completedChunkIsValid {
             copied += payloadBytes
             position = end
-            progress?(
-              RepackProgress(
-                copiedBytes: copied,
-                downloadedBytes: downloadedBytes,
-                totalBytes: plan.checkpointTensorBytes
-              ))
+            checkedChunks += 1
+            if let dsparkInstallBytes {
+              if checkedChunks % 32 == 0 {
+                progress?(RepackProgress(copiedBytes: copied, downloadedBytes: 0,
+                  totalBytes: plan.checkpointTensorBytes - dsparkInstallBytes,
+                  stage: .validatingExisting))
+              }
+            } else {
+              progress?(RepackProgress(copiedBytes: copied, downloadedBytes: downloadedBytes,
+                totalBytes: plan.checkpointTensorBytes))
+            }
           } else {
             pending.append(WorkChunk(span: span, range: position..<end, id: id))
           }
           position = end
         }
       }
-      progress?(RepackProgress(
-        copiedBytes: copied,
-        downloadedBytes: downloadedBytes,
-        totalBytes: plan.checkpointTensorBytes))
+      if let dsparkInstallBytes {
+        progress?(RepackProgress(copiedBytes: copied, downloadedBytes: 0,
+          totalBytes: plan.checkpointTensorBytes - dsparkInstallBytes,
+          stage: .validatingExisting))
+      } else {
+        progress?(RepackProgress(copiedBytes: copied, downloadedBytes: downloadedBytes,
+          totalBytes: plan.checkpointTensorBytes))
+      }
       let batches = makeDownloadBatches(pending, maxBytes: source.downloadBatchSize)
       let transferProgress = DownloadProgressTracker(
-        copiedBytes: copied, downloadedBytes: downloadedBytes,
-        totalBytes: plan.checkpointTensorBytes, progress: progress)
+        copiedBytes: dsparkInstallBytes == nil ? copied : 0,
+        downloadedBytes: downloadedBytes,
+        totalBytes: dsparkInstallBytes == nil ? plan.checkpointTensorBytes : plan.checkpointTensorBytes - copied,
+        progress: progress)
       let sourceEnds = Dictionary(grouping: plan.copies, by: \.sourceFile).mapValues { copies in
         copies.map { $0.sourceOffset + $0.length }.max() ?? 0
       }
@@ -388,13 +404,32 @@ struct Repacker {
       for handle in handles.values { try handle.close() }
       handles.removeAll()
 
+      let finalizingBytes = plan.files.reduce(UInt64(0)) { $0 + $1.size }
+      var finalizedBytes: UInt64 = 0
+      if dsparkInstallBytes != nil {
+        progress?(RepackProgress(copiedBytes: 0, downloadedBytes: 0,
+          totalBytes: finalizingBytes, stage: .finalizing))
+      }
       var installedFiles = try plan.files.map { file -> InstalledFile in
         let url = try safeFileURL(root: partial, path: file.path)
         let size = try fileSize(url)
         guard size == file.size else {
           throw RepackError.invalidPlan("installed size mismatch for \(file.path)")
         }
-        return InstalledFile(path: file.path, size: size, sha256: try sha256(url))
+        let start = finalizedBytes
+        var lastReportedBucket: UInt64 = 0
+        let digest = try sha256(url) { fileBytes in
+          if dsparkInstallBytes != nil {
+            let bucket = (start + fileBytes) / (128 * 1_024 * 1_024)
+            if bucket > lastReportedBucket || fileBytes == size {
+              lastReportedBucket = bucket
+              progress?(RepackProgress(copiedBytes: start + fileBytes, downloadedBytes: 0,
+                totalBytes: finalizingBytes, stage: .finalizing))
+            }
+          }
+        }
+        finalizedBytes += size
+        return InstalledFile(path: file.path, size: size, sha256: digest)
       }
       var companions = requestedCompanions ?? {
         ModelPackages.companions(for: plan.modelKind ?? .deepSeekV4)
@@ -463,7 +498,8 @@ struct Repacker {
     plan: RepackPlan,
     output: URL,
     invalidFiles: Set<String>,
-    progress: (@Sendable (RepackProgress) -> Void)?
+    progress: (@Sendable (RepackProgress) -> Void)?,
+    installingDSpark: Bool = false
   ) async throws -> InstalledManifest {
     let fileManager = FileManager.default
     let output = output.standardizedFileURL
@@ -476,7 +512,39 @@ struct Repacker {
       throw RepackError.invalidPlan("partial repair already exists: \(partial.path)")
     }
 
+    let dsparkLock: FileHandle?
+    if installingDSpark {
+      let lockURL = output.appendingPathComponent(dsparkInstallLockFilename)
+      if !fileManager.fileExists(atPath: lockURL.path),
+        !fileManager.createFile(atPath: lockURL.path, contents: nil) {
+        throw RepackError.invalidPlan("cannot create DSpark installation lock")
+      }
+      let handle = try FileHandle(forUpdating: lockURL)
+      guard flock(handle.fileDescriptor, LOCK_EX | LOCK_NB) == 0 else {
+        try handle.close()
+        throw RepackError.invalidPlan("another DSpark installation is active")
+      }
+      dsparkLock = handle
+    } else {
+      dsparkLock = nil
+    }
+    defer {
+      if let dsparkLock {
+        _ = flock(dsparkLock.fileDescriptor, LOCK_UN)
+        try? dsparkLock.close()
+        if fileManager.fileExists(atPath: output.path) {
+          try? fileManager.removeItem(at: output.appendingPathComponent(dsparkInstallLockFilename))
+        }
+      }
+    }
     try fileManager.moveItem(at: output, to: partial)
+    func restoreInstalledModel() throws {
+      guard installingDSpark else { return }
+      guard fileManager.fileExists(atPath: partial.path),
+        !fileManager.fileExists(atPath: output.path) else { return }
+      try fileManager.moveItem(at: partial, to: output)
+    }
+    let resuming = fileManager.fileExists(atPath: receiptURL.path)
     var handles: [String: FileHandle] = [:]
     var receipt: RepackReceipt?
     var dirtyFiles = Set<String>()
@@ -484,7 +552,7 @@ struct Repacker {
       let prepared = try prepare(plan: plan, partial: partial, receiptURL: receiptURL)
       handles = prepared.handles
       receipt = prepared.receipt
-      for file in plan.files where invalidFiles.contains(file.path) {
+      for file in plan.files where invalidFiles.contains(file.path) && !resuming {
         guard let handle = handles[file.path] else {
           throw RepackError.invalidPlan("missing repair destination \(file.path)")
         }
@@ -494,6 +562,16 @@ struct Repacker {
       }
 
       var preparedCount = 0
+      var checkedChunks = 0
+      var checkedBytes: UInt64 = 0
+      let dsparkInstallBytes = installingDSpark
+        ? plan.copies.filter { invalidFiles.contains($0.destinationFile) }.reduce(UInt64(0)) { $0 + $1.length }
+        : nil
+      let existingBytes = plan.checkpointTensorBytes - (dsparkInstallBytes ?? 0)
+      if installingDSpark {
+        progress?(RepackProgress(copiedBytes: 0, downloadedBytes: 0,
+          totalBytes: existingBytes, stage: .preservingExisting))
+      }
       for span in makeSpans(plan.copies) {
         var position = span.start
         while position < span.end {
@@ -509,6 +587,12 @@ struct Repacker {
             let id = chunkID(sourceFile: span.sourceFile, range: range)
             receipt?.completed[id] = try autoreleasepool {
               try destinationDigest(span: span, range: range, handles: handles)
+            }
+            checkedBytes += payloadByteCount(span: span, range: range)
+            checkedChunks += 1
+            if installingDSpark && checkedChunks % 32 == 0 {
+              progress?(RepackProgress(copiedBytes: checkedBytes, downloadedBytes: 0,
+                totalBytes: existingBytes, stage: .preservingExisting))
             }
             preparedCount += 1
             if preparedCount == receiptBatchSize, let receipt {
@@ -549,9 +633,14 @@ struct Repacker {
           receiptURL: receiptURL
         )
       }
+      if installingDSpark {
+        progress?(RepackProgress(copiedBytes: checkedBytes, downloadedBytes: 0,
+          totalBytes: existingBytes, stage: .preservingExisting))
+      }
       for handle in handles.values { try handle.close() }
       handles.removeAll()
     } catch {
+      let failure = error
       if let receipt {
         try? persist(
           receipt: receipt,
@@ -561,9 +650,27 @@ struct Repacker {
         )
       }
       for handle in handles.values { try? handle.close() }
-      throw error
+      do { try restoreInstalledModel() }
+      catch {
+        throw RepackError.invalidPlan(
+          "repair failed (\(failure)); restoring installed model failed: \(error)")
+      }
+      throw failure
     }
-    return try await run(plan: plan, output: output, progress: progress)
+    do {
+      return try await run(plan: plan, output: output, progress: progress,
+        dsparkInstallBytes: installingDSpark ? plan.copies.filter {
+          invalidFiles.contains($0.destinationFile)
+        }.reduce(UInt64(0)) { $0 + $1.length } : nil)
+    } catch {
+      let failure = error
+      do { try restoreInstalledModel() }
+      catch {
+        throw RepackError.invalidPlan(
+          "repair failed (\(failure)); restoring installed model failed: \(error)")
+      }
+      throw failure
+    }
   }
 
   private struct RepackReceipt: Codable {
@@ -1165,6 +1272,41 @@ struct Repacker {
 }
 
 public enum InstalledModel {
+  /// A terminated DSpark install may leave the intact main model under .partial.
+  /// The lock prevents recovery while another Whallm process is still installing it.
+  public static func restoreInterruptedDSparkInstallations(in root: URL) -> [URL] {
+    let fileManager = FileManager.default
+    var restored: [URL] = []
+    for descriptor in ModelPackages.descriptors where descriptor.supports("dspark") {
+      let output = root.appendingPathComponent(descriptor.directoryName)
+      let partial = output.appendingPathExtension("partial")
+      let lockURL = partial.appendingPathComponent(dsparkInstallLockFilename)
+      guard !fileManager.fileExists(atPath: output.path),
+        fileManager.fileExists(atPath: lockURL.path),
+        let lock = try? FileHandle(forUpdating: lockURL) else { continue }
+      defer { try? lock.close() }
+      guard flock(lock.fileDescriptor, LOCK_EX | LOCK_NB) == 0 else { continue }
+      defer { _ = flock(lock.fileDescriptor, LOCK_UN) }
+      guard let manifestData = try? Data(contentsOf: partial.appendingPathComponent("manifest.json")),
+        let manifest = try? JSONDecoder().decode(InstalledManifest.self, from: manifestData),
+        manifest.modelID == descriptor.checkpointModelID,
+        manifest.revision == descriptor.checkpointRevision,
+        manifest.files.allSatisfy({ file in
+          guard let url = try? safeFileURL(root: partial, path: file.path),
+            let size = try? fileSize(url) else { return false }
+          return size == file.size
+        }) else { continue }
+      do {
+        try fileManager.moveItem(at: partial, to: output)
+        try? fileManager.removeItem(at: output.appendingPathComponent(dsparkInstallLockFilename))
+        restored.append(output)
+      } catch {
+        continue
+      }
+    }
+    return restored
+  }
+
   public static func removeDSpark(at root: URL) throws -> InstalledManifest {
     let root = root.standardizedFileURL
     let current = try loadManifest(at: root)
