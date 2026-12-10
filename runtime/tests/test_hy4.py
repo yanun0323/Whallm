@@ -5,22 +5,25 @@ pinned revision: expanded (not absorbed) MLA, dense masks, a per-query
 indexer, the n-gram loop and dense dequantized experts. It runs on a small
 random model in FP32 and shares only the module weights with the runtime.
 """
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 import mlx.core as mx
 import mlx.nn as nn
 from mlx.utils import tree_flatten, tree_unflatten
 import numpy as np
 
-from deepseek_v4_ssd.expert_cache import AffineExpertWeights, ResidentExperts, _SlotPool
+from deepseek_v4_ssd.expert_cache import (AffineBatchedExperts, AffineExpertWeights, ResidentExperts,
+                                          _SlotPool)
 from deepseek_v4_ssd.expert_layout import AffineGateUpLayout, batched_layer_layout
 from deepseek_v4_ssd.hy4 import contract
+from deepseek_v4_ssd.hy4 import model as hy4_model
 from deepseek_v4_ssd.hy4.codec import (Hy4Codec, Hy4ToolStreamParser, escape_text, split_output,
                                        unescape_text)
 from deepseek_v4_ssd.hy4.engram import EngramHash, EngramTable, ngram_tokens
@@ -107,6 +110,45 @@ class FakeExperts:
 
     def pin_layer(self, layer):
         return nullcontext()
+
+
+class BatchedFakeExperts(FakeExperts):
+    """FakeExperts with the ExpertCache layer-major batching interface."""
+
+    def __init__(self, args, seed=3):
+        super().__init__(args, seed)
+        self.experts = args.n_routed_experts
+        self.current, self.prefetched, self.batched_layers, self.events = None, set(), [], []
+
+    def release_prefill_slots(self):
+        self.events.append("release")
+
+    @contextmanager
+    def reuse_layer_buffers(self):
+        self.events.append("reuse")
+        yield
+        self.prefetched.clear()
+
+    def prefetch_layer(self, layer, experts=None):
+        self.prefetched.add(layer)
+
+    @contextmanager
+    def batched_layer(self, layer, enabled=True, experts=None):
+        if layer not in self.prefetched:
+            raise AssertionError(f"layer {layer} was not prefetched")
+        self.prefetched.discard(layer)
+        parts = [self.weights[layer, e] for e in range(self.experts)]
+        stacked = AffineBatchedExperts(*(mx.stack([getattr(w, f) for w in parts])
+                                         for f in AffineBatchedExperts.__dataclass_fields__))
+        self.current = (layer, stacked)
+        self.batched_layers.append(layer)
+        try:
+            yield stacked
+        finally:
+            self.current = None
+
+    def current_batched(self, layer):
+        return self.current[1] if self.current is not None and self.current[0] == layer else None
 
 
 def tiny_model(seed=0):
@@ -300,6 +342,24 @@ class Hy4ModelTests(unittest.TestCase):
         self.assertEqual(cache[2].keys.shape[2], 5)  # sliding: window - 1 rows kept
         self.assertEqual(cache[4].groups, len(self.tokens) // 4)
 
+    def test_sliding_query_blocks_match_reference(self):
+        # Blocks shorter than the window and the chunks each score only their visible keys.
+        with mock.patch.object(hy4_model, "_SLIDING_QUERY_BLOCK", 4):
+            self.assert_close(self.model(mx.array([self.tokens]))[0], self.expected[0])
+            cache = self.model.make_cache()
+            pieces = [self.model(mx.array([self.tokens[start:start + 13]]), cache)[0]
+                      for start in (0, 13, 26, 39)]
+            self.assert_close(mx.concatenate(pieces), self.expected[0])
+
+    def test_layer_major_prefill_starts_at_the_descriptor_threshold(self):
+        # Fixed by the descriptor; the measured crossover is in docs/hy4-development.md.
+        support = get_support("hy4-flash")
+        config = SimpleNamespace(layer_major_prefill=True, layer_major_prefill_threshold=1_024)
+        self.assertFalse(support.uses_layer_major_prefill(config, 159))
+        self.assertTrue(support.uses_layer_major_prefill(config, 160))
+        config.layer_major_prefill = False
+        self.assertFalse(support.uses_layer_major_prefill(config, 4_096))
+
     def test_layer_major_prefill_matches_reference(self):
         support = get_support("hy4-flash")
         cache = support.new_cache(self.model)
@@ -307,6 +367,24 @@ class Hy4ModelTests(unittest.TestCase):
         support.evaluate_cache(cache)
         logits = self.model(mx.array([self.tokens[-1:]]), cache)
         self.assert_close(logits[0, -1], self.expected[0, -1])
+
+    def test_batched_layer_major_prefill_matches_reference(self):
+        # The same weights served as whole-layer gather_qmm batches.
+        batched = BatchedFakeExperts(self.model.args)
+        for layer in self.model.layers[1:]:
+            layer.mlp.switch_mlp.cache = batched
+        try:
+            support = get_support("hy4-flash")
+            cache = support.new_cache(self.model)
+            support.prefill(self.model, self.tokens[:-1], cache, 5, batched, None)
+            self.assertEqual(batched.events, ["release", "reuse"])
+            # Every expert layer but the cache-only last layer's, in order.
+            self.assertEqual(batched.batched_layers, list(range(LAYERS - 2)))
+            logits = self.model(mx.array([self.tokens[-1:]]), cache)
+            self.assert_close(logits[0, -1], self.expected[0, -1])
+        finally:
+            for layer in self.model.layers[1:]:
+                layer.mlp.switch_mlp.cache = self.experts
 
     def test_equal_axes_rotary_is_ordinary_rope_and_axes_follow_sections(self):
         x = mx.random.normal((3, 5, 8), key=mx.random.key(1))
@@ -401,6 +479,28 @@ class Hy4ExpertLayoutTests(unittest.TestCase):
         self.assertEqual(batched.gate_up_biases.shape, (4, 3072, 24))
         self.assertEqual(batched.gate_up_biases.dtype, mx.bfloat16)
         self.assertTrue(mx.array_equal(batched.down_scales[2], weights.down_scales))
+
+    def test_layer_buffer_views_match_each_experts_slot(self):
+        # The layer-major prefill buffer: region-major, written through layer_write_views.
+        model = self.installed()
+        pool = _SlotPool(model, 1)
+        rng = np.random.default_rng(2)
+        blobs = [rng.integers(0, 256, contract.EXPERT_BLOB_SIZE, dtype=np.uint8).tobytes() for _ in range(4)]
+        packed = mx.zeros((4 * contract.EXPERT_BLOB_SIZE // 4,), dtype=mx.uint32)
+        mx.eval(packed)
+        view = memoryview(packed).cast("B")
+        for expert, blob in enumerate(blobs):
+            offset = 0
+            for part, region in zip(pool.layer_write_views(view, expert), model.expert_regions):
+                part[:] = blob[region.offset:region.offset + region.length]
+                offset += region.length
+        view.release()
+        layer = pool.batched_layer(packed)
+        for expert, blob in enumerate(blobs):
+            pool.store([expert % 1], [blob])
+            single = pool.select_individual([0])[0]
+            for name in ("gate_up", "gate_up_scales", "gate_up_biases", "down", "down_scales", "down_biases"):
+                self.assertTrue(mx.array_equal(getattr(layer, name)[expert], getattr(single, name), equal_nan=True), name)
 
 
 class Hy4CodecTests(unittest.TestCase):

@@ -88,50 +88,89 @@ class Hy4Support(ModelSupport):
         mx.eval(*arrays)
         return len(arrays), sum(array.nbytes for array in arrays)
 
-    def prefill(self, model, tokens, cache, step_size, expert_cache, config):
-        """Run each layer over a block before the next, reusing that layer's experts.
+    # Tokens per layer-major block. Each block reads every expert layer once, so
+    # larger blocks read less; the block's hidden states take 24 KiB per token.
+    prefill_block_tokens = 32_768
 
-        Blocks hold up to 4096 tokens (or one larger chunk). Within a layer the
-        chunks keep the token-major chunk shapes; the last layer only fills its cache.
+    def prefill(self, model, tokens, cache, step_size, expert_cache, config):
+        """Run each layer over a block of the prompt before the next layer.
+
+        Attention runs in ``step_size`` chunks. With a batching expert cache, each
+        expert layer is read whole into a layer buffer while the previous layer
+        computes, and the routed experts of up to 4,096 tokens run as two
+        ``gather_qmm`` calls. Otherwise the layer's experts stay pinned in the slot
+        pool for the chunks. The last layer only fills its cache.
         """
         import mlx.core as mx
         from ..cancellation import check_cancelled
-        from ..model import _clear_memory_cache
+        from ..model import _clear_memory_cache, _select_moe_step_size
 
         if step_size < 1:
             raise ValueError("Hy4 prefill step size must be positive")
         if len(cache) != len(model.layers):
             raise ValueError("Hy4 cache layer count mismatch")
+        if not tokens:
+            return
         a = model.args
-        block_size = max(1, 4096 // step_size) * step_size
         last = len(model.layers) - 1
-        for block in range(0, len(tokens), block_size):
-            check_cancelled()
-            ids = mx.array([tokens[block:block + block_size]])
-            context, engram = model.begin(ids, cache)
-            hidden = model.model.embed_tokens(ids)
-            hidden = mx.broadcast_to(hidden[:, :, None, :], (*hidden.shape[:2], a.hc_mult, a.hidden_size))
-            mx.eval(hidden)
-            count = ids.shape[1]
-            for index, (layer, state) in enumerate(zip(model.layers, cache)):
-                outputs = []
-                with expert_cache.pin_layer(index - 1) if index else nullcontext():
+        batched = (getattr(config, "batched_expert_prefill", True) is not False
+                   and all(callable(getattr(expert_cache, name, None)) for name in (
+                       "prefetch_layer", "batched_layer", "reuse_layer_buffers",
+                       "release_prefill_slots", "current_batched")))
+        moe_step = (_select_moe_step_size(getattr(config, "moe_prefill_step_size", 0), len(tokens))
+                    if batched else step_size)
+        block_size = max(1, self.prefill_block_tokens // step_size) * step_size
+        if batched:
+            # Whole-layer buffers replace the decode slots during prefill.
+            expert_cache.release_prefill_slots()
+        with expert_cache.reuse_layer_buffers() if batched else nullcontext():
+            for block in range(0, len(tokens), block_size):
+                check_cancelled()
+                ids = mx.array([tokens[block:block + block_size]])
+                count = ids.shape[1]
+                context, engram = model.begin(ids, cache)
+                hidden = model.model.embed_tokens(ids)
+                hidden = mx.contiguous(mx.broadcast_to(
+                    hidden[:, :, None, :], (*hidden.shape[:2], a.hc_mult, a.hidden_size)))
+                mx.eval(hidden)
+                if batched and last > 1:
+                    expert_cache.prefetch_layer(0)
+                for index, (layer, state) in enumerate(zip(model.layers, cache)):
+                    check_cancelled()
+                    inputs = engram.get(index)
+                    outputs = []
                     for start in range(0, count, step_size):
                         check_cancelled()
                         end = min(count, start + step_size)
-                        inputs = engram.get(index)
-                        if inputs is not None:
-                            inputs = (inputs[0][:, start:end], inputs[1][:, start:end])
-                        output = layer(hidden[:, start:end], context.slice(start, end), state, inputs,
-                                       cache_only=index == last)
-                        # Drain each chunk before a later one can evict its experts.
+                        chunk = None if inputs is None else (inputs[0][:, start:end], inputs[1][:, start:end])
+                        output = layer.attention_block(hidden[:, start:end], context.slice(start, end),
+                                                       state, chunk, cache_only=index == last)
                         mx.eval(*([] if output is None else [output]), *state.state)
                         if output is not None:
                             outputs.append(output)
-                if outputs:
+                    del inputs
+                    if index == last:
+                        break
                     hidden = mx.concatenate(outputs, axis=1) if len(outputs) > 1 else outputs[0]
                     mx.eval(hidden)
-                _clear_memory_cache()
+                    _clear_memory_cache()
+                    expert_layer = index - 1
+                    use_batched = batched and index > 0
+                    pin = expert_cache.pin_layer(expert_layer) if index else nullcontext()
+                    buffer = expert_cache.batched_layer(expert_layer) if use_batched else nullcontext()
+                    outputs = []
+                    with pin, buffer:
+                        if batched and index + 1 < last:
+                            # The next layer's experts load while this layer computes.
+                            expert_cache.prefetch_layer(index)
+                        for start in range(0, count, moe_step):
+                            check_cancelled()
+                            output = layer.mlp_block(hidden[:, start:start + moe_step])
+                            mx.eval(output)
+                            outputs.append(output)
+                    hidden = mx.concatenate(outputs, axis=1) if len(outputs) > 1 else outputs[0]
+                    mx.eval(hidden)
+                    _clear_memory_cache()
 
     def reasoning_settings(self, thinking_mode, effort):
         mode = thinking_mode or ("chat" if effort in {None, "none"} else "thinking")

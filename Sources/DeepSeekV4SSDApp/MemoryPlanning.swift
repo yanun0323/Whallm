@@ -219,7 +219,8 @@ struct MemoryPlanningProfile {
     let step = min(Double(input), Double(s.prefillStepSize == 0
       ? (input < 1_024 ? 128 : input < 4_096 ? 256 : 1_024) : s.prefillStepSize))
     // V4.1 can seed DSpark from layer-major prefill; V4 still uses chunks.
-    let threshold = qwen ? 128 : s.layerMajorPrefillThreshold ?? 1_024
+    // A descriptor threshold (Hy4-flash) is fixed, as in the runtime.
+    let threshold = qwen ? 128 : kind.descriptor.prefillThreshold ?? s.layerMajorPrefillThreshold ?? 1_024
     let layerMajor = s.layerMajorPrefill && (!dspark || v41) && input >= threshold
     let batched = layerMajor && s.batchedExpertPrefill == true && !flashWaves
     let moeTokens = min(Double(input), Double((s.moePrefillStepSize ?? 0) == 0 ? 4_096 : s.moePrefillStepSize!))
@@ -304,8 +305,8 @@ struct MemoryPlanningProfile {
     let extraStaging = qwen && s.qwenWholeLayerExperimentsActive
       ? Double(blob) * Double((s.qwenPrefillReadExperts ?? 1) - 1) * Double(s.readWorkers) : 0
     let reads = Double(blob) * Double(s.readWorkers + (s.prefetchReadWorkers ?? 2)) + extraStaging
-    // V4 pipelines the next expert layer itself; Qwen/V4.1 expose this as a switch.
-    let layerCopies = kind == .deepSeekV4 || s.nextLayerPrefetch == true ? 2.0 : 1.0
+    // V4 and Hy4-flash pipeline the next expert layer themselves; Qwen/V4.1 expose this as a switch.
+    let layerCopies = kind == .deepSeekV4 || kind == .hy4Flash || s.nextLayerPrefetch == true ? 2.0 : 1.0
     let seeded = qwen && batched
       ? min(expert, Double(blob) * Double(manifest.layerCount) * Double(s.qwenPrefillSeedExperts ?? 0)) : 0
     let prefillExperts = batched ? Double(blob) * Double(manifest.expertCount) * layerCopies + seeded : expert

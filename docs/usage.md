@@ -80,7 +80,7 @@ Whallm keeps the parts every word needs in memory and reads only the experts it 
 | DeepSeek V4 | Reads the input layer by layer, does expert math in batches, keeps a smaller (FP8) attention cache, and offers ANE projection and DSpark |
 | DeepSeek V4.1 | Native engine: for long inputs, reads each expert once while the GPU works; when writing, starts with experts already in memory; DSpark checks guesses without redoing kept words |
 | Qwen3.8 | Groups experts while reading the input, starts expert math as soon as each read finishes, compresses the QSA cache, reads the next layer ahead and uses MTP |
-| Hy4-flash | Reads the input layer by layer and reads Engram rows from the SSD only when they are needed |
+| Hy4-flash | Reads the input layer by layer, reading the next expert layer while the GPU works and doing expert math in batches; starts expert math as soon as each read finishes; reads Engram rows from the SSD only when they are needed |
 
 ## API and privacy
 
@@ -111,7 +111,7 @@ See the [MiMo contract and limits](mimo-development.md).
 - Packaging checks the app's signature and bundled files, and that it starts in English, Simplified Chinese and Traditional Chinese without access to the build folder. It checks both the app and the unzipped ZIP. Releases repeat these checks on the signed, notarized download.
 - Tool-call tests use fixed model output. They are not a full Pi or Codex session.
 - MiMo is a preview. It supports text, images, short WAV audio and some documents, from one fixed prepared copy of the model. Video, audio-video sync and the MCP Agent interface are not finished. See the [development status](mimo-development.md).
-- Hy4-flash is a preview. Its equations were checked on a small random model, and short text, thinking, tool-call and image checks passed with the full model on an M5 Pro. Broad quality and speed have not been benchmarked. See the [development status](hy4-development.md).
+- Hy4-flash is a preview. Its equations were checked on a small random model, and short text, thinking, tool-call and image checks passed with the full model on an M5 Pro. Broad quality has not been benchmarked, and speed only in single runs on one Mac. See the [development status](hy4-development.md) and [benchmarks](../BENCHMARK.md#hy4-flash-preview--mlx-engine-m5-pro).
 - Older MTP measurements were made before the current engine. MTP is not faster for every prompt.
 - Some speed-ups have been tested only on small models or on single parts.
 - Very long prompts need more cache memory.

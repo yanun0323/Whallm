@@ -191,6 +191,8 @@
       ],
       "features": [
         "layerMajorPrefill",
+        "batchedExpertPrefill",
+        "readyExpertDecode",
         "imageInput"
       ],
       "editableSettings": [
@@ -207,7 +209,7 @@
       },
       "maximumContext": 1048576,
       "automaticMemoryGiB": 40,
-      "prefillThreshold": null
+      "prefillThreshold": 160
     },
     {
       "kind": "swift1.5-qwen3.8-flash-next",

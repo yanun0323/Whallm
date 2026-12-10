@@ -22,6 +22,8 @@ import mlx.core as mx
 import mlx.nn as nn
 import numpy as np
 
+from mlx_lm.models.switch_layers import _gather_sort, _scatter_unsort
+
 from ..cancellation import check_cancelled
 from .engram import EngramHash, ngram_tokens
 
@@ -29,6 +31,9 @@ from .engram import EngramHash, ngram_tokens
 TORCH_RMS_EPS = float(np.finfo(np.float32).eps)
 # Attention score bytes allowed per query chunk (BF16 scores plus FP32 softmax).
 _SCORE_BUDGET = 512 << 20
+# Queries per sliding-window attention call in prefill. Each block scores at most
+# window + 63 keys instead of the whole chunk (M5 Pro: 64 was the fastest of 32-256).
+_SLIDING_QUERY_BLOCK = 64
 
 
 @dataclass(frozen=True)
@@ -501,11 +506,17 @@ class Attention(nn.Module):
         values = keys[..., :self.rank]
         sinks = self.learnable_sink_param.astype(queries.dtype)
         S = keys.shape[2]
-        kpos = mx.arange(start, start + S)[None, :]
-        chunk = max(1, min(T, _SCORE_BUDGET // max(1, 6 * H * S)))
+        # Sliding queries score only the keys their block can see.
+        chunk = (_SLIDING_QUERY_BLOCK if self.sliding and T > 1
+                 else max(1, min(T, _SCORE_BUDGET // max(1, 6 * H * S))))
         outputs = []
         for begin in range(0, T, chunk):
             end = min(T, begin + chunk)
+            first, last = 0, S
+            if self.sliding and T > 1:
+                first = max(0, context.offset + begin - self.window + 1 - start)
+                last = context.offset + end - start
+            kpos = mx.arange(start + first, start + last)[None, :]
             mask = None
             if T > 1:
                 # One decode query sees exactly its window or every key.
@@ -518,7 +529,8 @@ class Attention(nn.Module):
                 mask = part if mask is None else mask[None] & part
                 mask = mask[:, None]
             outputs.append(mx.fast.scaled_dot_product_attention(
-                queries[:, :, begin:end], keys, values, scale=self.scale, mask=mask, sinks=sinks))
+                queries[:, :, begin:end], keys[:, :, first:last], values[:, :, first:last],
+                scale=self.scale, mask=mask, sinks=sinks))
         out = outputs[0] if len(outputs) == 1 else mx.concatenate(outputs, axis=2)
         out = out @ weight[:, self.nope:].swapaxes(-1, -2)  # latent -> per-head values
         gate = self.linear_gate(x).reshape(B, T, H, self.v_dim)
@@ -612,10 +624,35 @@ class StreamingAffineExperts(nn.Module):
                                               weights.gate_up_biases), self.limit)
         return self._matmul(hidden, weights.down, weights.down_scales, weights.down_biases)
 
+    def _gather_qmm(self, x: mx.array, indices: mx.array, batched) -> mx.array:
+        """Every routed expert of a layer-major batch in two gather_qmm calls."""
+        source = mx.expand_dims(x, (-2, -3))
+        do_sort = indices.size >= 64
+        selected, inverse = indices, None
+        if do_sort:
+            source, selected, inverse = _gather_sort(source, indices)
+        hidden = mx.gather_qmm(source, batched.gate_up, batched.gate_up_scales, batched.gate_up_biases,
+                               rhs_indices=selected, transpose=True, group_size=self.group_size,
+                               bits=self.bits, sorted_indices=do_sort)
+        hidden = _clamped_swiglu(hidden, self.limit)
+        out = mx.gather_qmm(hidden, batched.down, batched.down_scales, batched.down_biases,
+                            rhs_indices=selected, transpose=True, group_size=self.group_size,
+                            bits=self.bits, sorted_indices=do_sort)
+        if do_sort:
+            out = _scatter_unsort(out, inverse, indices.shape)
+        return out.squeeze(-2)
+
     def __call__(self, x: mx.array, indices: mx.array) -> mx.array:
         """[B, T, latent] inputs and [B, T, k] experts -> [B, T, k, latent]."""
+        tracing = getattr(self.cache, "route_trace_enabled", False)
+        current = getattr(self.cache, "current_batched", None)
+        batched = current(self.layer) if callable(current) else None
+        if batched is not None:
+            if tracing:
+                self.cache.record_routes(self.layer, np.asarray(indices, dtype=np.int32))
+            return self._gather_qmm(x, indices, batched)
         selected = np.asarray(indices, dtype=np.int32)
-        if getattr(self.cache, "route_trace_enabled", False):
+        if tracing:
             self.cache.record_routes(self.layer, selected)
         flat_selected = selected.reshape(-1)
         if x.shape[0] * x.shape[1] == 1:
@@ -717,7 +754,8 @@ class DecoderLayer(nn.Module):
         if self.engram_ordinal is not None:
             self.engram_layer = EngramLayer(a, self.engram_ordinal)
 
-    def __call__(self, h, context, cache, engram=None, *, cache_only=False):
+    def attention_block(self, h, context, cache, engram=None, *, cache_only=False):
+        """Engram, then the attention sublayer. With cache_only, fill the cache and return None."""
         check_cancelled()
         dtype = h.dtype
         if engram is not None:
@@ -726,10 +764,17 @@ class DecoderLayer(nn.Module):
         x = self.self_attn(self.input_layernorm(x), context, cache, cache_only=cache_only)
         if cache_only:
             return None
-        h = (post[..., None] * x.astype(mx.float32)[:, :, None, :] + h.astype(mx.float32)).astype(dtype)
+        return (post[..., None] * x.astype(mx.float32)[:, :, None, :] + h.astype(mx.float32)).astype(dtype)
+
+    def mlp_block(self, h):
+        """The MLP or MoE sublayer; independent per token."""
         post, x = self.hc_mlp_layer.hc_pre(h)
         x = self.mlp(self.post_attention_layernorm(x))
-        return (post[..., None] * x.astype(mx.float32)[:, :, None, :] + h.astype(mx.float32)).astype(dtype)
+        return (post[..., None] * x.astype(mx.float32)[:, :, None, :] + h.astype(mx.float32)).astype(h.dtype)
+
+    def __call__(self, h, context, cache, engram=None, *, cache_only=False):
+        h = self.attention_block(h, context, cache, engram, cache_only=cache_only)
+        return None if cache_only else self.mlp_block(h)
 
 
 class Backbone(nn.Module):
@@ -740,6 +785,20 @@ class Backbone(nn.Module):
                        for i in range(a.num_hidden_layers)]
         self.norm = RMSNorm(a.hidden_size, a.rms_norm_eps)
         self.hc_head = HyperHead(a)
+
+
+class _EngramInputs:
+    """One call's Engram rows, read from the tables only when their layer runs."""
+
+    def __init__(self, ngrams, keep, tables):
+        self._ngrams, self._keep, self._tables = ngrams, keep, tables
+
+    def get(self, layer):
+        entry = self._tables.get(layer)
+        if entry is None:
+            return None
+        table, hashing = entry
+        return table(hashing(self._ngrams)), self._keep
 
 
 class Model(nn.Module):
@@ -791,14 +850,12 @@ class Model(nn.Module):
             cache.tokens = np.concatenate([cache.tokens, ids], axis=1)
             cache.positions = np.concatenate([cache.positions, positions], axis=1)
         context = _Context(offset, T, np.ascontiguousarray(positions), a, cache)
-        engram = {}
-        if self._engram_tables:
-            ngrams = ngram_tokens(history, ids, a.engram_max_ngram, a.engram_pad_id)
-            keep = mx.array(~np.isin(ids, self._skip_ids))
-            for layer, table, hashing in zip(a.engram_layers, self._engram_tables,
-                                             self.engram_hashes()):
-                engram[layer] = (table(hashing(ngrams)), keep)
-        return context, engram
+        if not self._engram_tables:
+            return context, _EngramInputs(None, None, {})
+        ngrams = ngram_tokens(history, ids, a.engram_max_ngram, a.engram_pad_id)
+        keep = mx.array(~np.isin(ids, self._skip_ids))
+        tables = dict(zip(a.engram_layers, zip(self._engram_tables, self.engram_hashes())))
+        return context, _EngramInputs(ngrams, keep, tables)
 
     def __call__(self, tokens, cache=None, *, input_embeddings=None, rope_positions=None):
         a = self.args
