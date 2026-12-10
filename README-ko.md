@@ -29,8 +29,9 @@ Whallm은 Apple Silicon Mac에서 메모리 용량보다 큰 언어 모델을 �
 | DeepSeek V4.1 | 텍스트 | >458 GiB |
 | DeepSeek V4 | 텍스트 | 앱에서 확인 |
 | MiMo (미리 보기) | 텍스트, 이미지, 짧은 WAV 오디오, 일부 문서 | 앱에서 확인 |
+| Hy4-flash (미리 보기) | 텍스트, 이미지 | 약 123 GiB |
 
-DeepSeek V4.1은 **전문가와 Engram에만 약 458 GiB**가 필요하며 다른 가중치도 따로 필요합니다. Qwen 크기에는 이미지 가중치가 포함됩니다. 자세한 내용은 [모델 설정과 입력 제한(영어)](docs/usage.md)을 참고하세요.
+DeepSeek V4.1은 **전문가와 Engram에만 약 458 GiB**가 필요하며 다른 가중치도 따로 필요합니다. Qwen과 Hy4-flash 크기에는 이미지 가중치가 포함됩니다. 자세한 내용은 [모델 설정과 입력 제한(영어)](docs/usage.md)을 참고하세요.
 
 ## 시작하기
 
@@ -86,6 +87,7 @@ API model ID는 `GET /v1/models` 또는 [모델 ID 표(영어)](docs/usage.md#ap
 
 - **한 번에 모델 하나만 불러오고 요청 하나만 처리합니다.** 긴 프롬프트에는 더 많은 캐시 메모리가 필요합니다.
 - **MiMo는 미리 보기**이며 동영상과 오디오 출력을 지원하지 않습니다. Qwen은 정지 이미지를 지원하지만 오디오, 동영상, 문서는 받지 않습니다.
+- **Hy4-flash는 미리 보기**이며 텍스트와 정지 이미지만 받습니다.
 - 도구는 Whallm이 아닌 클라이언트가 실행합니다. 전체 Pi/Codex 세션과 폭넓은 모델 품질 검증은 아직 완료되지 않았습니다.
 - 속도는 SSD, 프롬프트, 설정에 따라 달라집니다. 가속 기능이 모든 프롬프트에서 더 빠른 것은 아닙니다.
 
@@ -99,6 +101,7 @@ API model ID는 `GET /v1/models` 또는 [모델 ID 표(영어)](docs/usage.md#ap
 - [전체 벤치마크와 이전 결과](BENCHMARK.md)
 - [릴리스 노트와 업그레이드 방법](Packaging/ReleaseNotes/1.1.13.md)
 - [MiMo 미리 보기 현황](docs/mimo-development.md)
+- [Hy4-flash 미리 보기 현황](docs/hy4-development.md)
 
 ## 라이선스
 

@@ -1,6 +1,6 @@
 # Benchmark
 
-User-provided v1.1.13 Swift1.5 Native measurements are listed first. Qwen results from v1.1.12 and earlier used the previous MLX engine and remain historical reference observations. The datasets are not controlled comparisons between engines or versions.
+User-provided v1.1.13 Swift1.5 Native measurements are listed first, followed by the Hy4-flash preview and its tuning runs. Qwen results from v1.1.12 and earlier used the previous MLX engine and remain historical reference observations. The datasets are not controlled comparisons between engines or versions.
 
 ## v1.1.13: Swift1.5 · Native engine
 
@@ -57,6 +57,38 @@ The source’s quick summary and 16K tables show different peak-memory values; t
 | Swift1.5 | 2089 | 512 | 8192 / 512 | 16.4s | 45ms | 499.7 | 22.0 | 39.6s | 219.8 | 15.41 |
 | Swift1.5 | 2089 | 512 | 16384 / 512 | 31.8s | 51ms | 514.7 | 19.5 | 58.1s | 290.8 | 16.22 |
 | Swift1.5 | 2089 | 512 | 32768 / 512 | 1m6s | 50ms | 492.8 | 19.9 | 1m32s | 361.1 | 17.26 |
+
+## Hy4-flash preview · MLX engine (M5 Pro)
+
+Recorded by the user with the built-in **Throughput** test on a local build of the change that adds Hy4-flash (based on `ded828b`). Machine: M5 Pro with 48 GiB memory, macOS 27.2.1. 1,537 slots is the default expert cache (5.7 GiB); other settings were not recorded. Slot count, output limit, temperature and seed are as displayed. Each row is a single run. The rows do not record the cache state, raw run artifacts or output token hashes. They are reference observations, not a controlled comparison with other models or engines.
+
+| Model | Context | Slots | Output limit | Input / Output | TTFT | TPOT | PP tok/s | TG tok/s | Total | Throughput | Peak Memory | Temperature | Seed |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Hy4-flash | Code | 1537 | 128 | 4096 / 128 | 58.1s | 0.3s | 70.5 | 3.7 | 1m32s | 45.9 | 15.68 GiB | 0.0 | 42 |
+| Hy4-flash | Code | 1537 | 128 | 8192 / 128 | 1m31s | 0.3s | 90.3 | 3.7 | 2m5s | 66.3 | 16.22 GiB | 0.0 | 42 |
+| Hy4-flash | Code | 1537 | 128 | 16384 / 128 | 2m26s | 0.3s | 112.4 | 3.9 | 2m59s | 92.4 | 17.17 GiB | 0.0 | 42 |
+
+These rows predate the prefill and decode tuning below.
+
+### Prefill and decode tuning (2026-12-10)
+
+Measured with a script that calls `ModelRuntime` directly, not with the App's Throughput test, so the times are not comparable with the table above. Machine: M5 Pro with 48 GiB memory, macOS 27.2.1, MLX 0.32.2. **Before** is commit `cfc8144` with the settings the App then sent for Hy4-flash (`ready_expert_decode=false`, `batched_expert_prefill=false`). **After** is `cfc8144` plus the uncommitted tuning, with its defaults.
+
+Workload: generated Python handler functions followed by "Summarize what this code does.", thinking off, temperature 0, seed 0 and 128 output tokens. Settings: 1,536 expert slots, 4 read workers, 2 prefetch read workers, LFU eviction, cached expert file reads. Each run was a new process with an empty expert cache. The macOS file cache was not cleared; runs went in table order. Each row is a single run.
+
+| Code | Input / output | TTFT | Prefill (tok/s) | Decode (tok/s) | Total | Peak MLX | Expert reads in prefill |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Before | 4,089 / 128 | 28.5s | 143.3 | 4.88 | 54.6s | 13.94 GiB | 76.2 GB |
+| After | 4,089 / 128 | 11.6s | 351.9 | 6.19 | 32.1s | 13.34 GiB | 85.8 GB |
+| Before | 16,377 / 128 | 1m39s | 165.7 | 4.71 | 2m6s | 15.27 GiB | 271.6 GB |
+| After | 16,377 / 128 | 49.7s | 329.3 | 5.79 | 1m12s | 14.11 GiB | 85.7 GB |
+
+SHA-256 of the output text:
+
+- 4,089 tokens: before `b45c0bf88d48f19ad21bd1d61f0af571ffc89b8cb353918c7d68ed61b11158d1`, after `7eef08592f27099db71eb81363458a8ab6e33771367687a77d1ff2161edeaf0e`
+- 16,377 tokens: before `77399a22dbff73cb09798a22d4c212596bb83b1344b370938164225bb5beaad8`, after `bbc1dafbc52351b5f50603c85df2116e7d3a65619d366247b97f941904f2a7d0`
+
+The outputs differ in single near-tie words (for example "that key" and "the key"), from BF16 rounding in different kernels; the content is the same. With 64 output tokens at 4,089 input tokens, prefill with and without batched experts gave identical text. Decode speed varied by up to about 20% between runs of the same code, with the file cache state. See the [Hy4-flash development status](docs/hy4-development.md) for the changes, the functional checks and what limits decode.
 
 ## DeepSeek V4.1 Native observations
 

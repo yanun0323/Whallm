@@ -13,6 +13,7 @@ Use these case-sensitive IDs in requests, or set an Alias in **Model → Advance
 | Qwen3.8 | `qwen3.8-flash-next-fp8` |
 | Swift1.5 Qwen3.8 | `swift1.5-qwen3.8-flash-next-mxfp4` |
 | MiMo (preview) | `mimo-v2.6-flash-rl` |
+| Hy4-flash (preview) | `hy4-flash` |
 
 ## Qwen models
 
@@ -57,15 +58,29 @@ DeepSeek V4.1 also runs on its own Native engine instead of MLX. Your download, 
 - On M5 and later chips, long inputs use the GPU's Neural Accelerators. This has not been measured on an M5 yet.
 - See the [DeepSeek V4.1 observations](../BENCHMARK.md#deepseek-v41-native-observations) for measured performance and remaining validation limits.
 
+## Hy4-flash (preview)
+
+Hy4-flash runs on the MLX engine from a pinned community 4-bit copy of Tencent's model
+(`nace-ai/Hy4-flash-MLX-4bit`, revision `5f41b03efbd7b2c8ac82ae31834424770bb44d51`).
+
+- API model ID: `hy4-flash`
+- **Advanced Settings** covers generation, expert cache size, read workers and layer-major prefill. Each token uses 16 experts, so the expert cache must hold at least 16.
+- **Thinking**: off, or on at the template's `high` effort. Requests for higher effort use `high`.
+- **Images**: still PNG, JPEG and WebP images in Chat, `/v1/chat/completions` and `/v1/responses`, with the same limits as Qwen (8 images, 8 MiB per file, 32 MiB per request, 1,048,576 pixels per image, 2,048 image tokens per request). System messages cannot contain images.
+- Not supported: prompt cache, the DFly2 drafter, video, audio and documents.
+
+See the [Hy4-flash contract and validation status](hy4-development.md).
+
 ## Features
 
-Whallm keeps the parts every word needs in memory and reads only the experts it needs from your SSD. It also reads DeepSeek V4.1 Engram rows and Qwen N-gram rows only when they are needed.
+Whallm keeps the parts every word needs in memory and reads only the experts it needs from your SSD. It also reads DeepSeek V4.1 and Hy4-flash Engram rows and Qwen N-gram rows only when they are needed.
 
 | Model | How it speeds things up |
 | --- | --- |
 | DeepSeek V4 | Reads the input layer by layer, does expert math in batches, keeps a smaller (FP8) attention cache, and offers ANE projection and DSpark |
 | DeepSeek V4.1 | Native engine: for long inputs, reads each expert once while the GPU works; when writing, starts with experts already in memory; DSpark checks guesses without redoing kept words |
 | Qwen3.8 | Groups experts while reading the input, starts expert math as soon as each read finishes, compresses the QSA cache, reads the next layer ahead and uses MTP |
+| Hy4-flash | Reads the input layer by layer, reading the next expert layer while the GPU works and doing expert math in batches; starts expert math as soon as each read finishes; reads Engram rows from the SSD only when they are needed |
 
 ## API and privacy
 
@@ -96,6 +111,7 @@ See the [MiMo contract and limits](mimo-development.md).
 - Packaging checks the app's signature and bundled files, and that it starts in English, Simplified Chinese and Traditional Chinese without access to the build folder. It checks both the app and the unzipped ZIP. Releases repeat these checks on the signed, notarized download.
 - Tool-call tests use fixed model output. They are not a full Pi or Codex session.
 - MiMo is a preview. It supports text, images, short WAV audio and some documents, from one fixed prepared copy of the model. Video, audio-video sync and the MCP Agent interface are not finished. See the [development status](mimo-development.md).
+- Hy4-flash is a preview. Its equations were checked on a small random model, and short text, thinking, tool-call and image checks passed with the full model on an M5 Pro. Broad quality has not been benchmarked, and speed only in single runs on one Mac. See the [development status](hy4-development.md) and [benchmarks](../BENCHMARK.md#hy4-flash-preview--mlx-engine-m5-pro).
 - Older MTP measurements were made before the current engine. MTP is not faster for every prompt.
 - Some speed-ups have been tested only on small models or on single parts.
 - Very long prompts need more cache memory.

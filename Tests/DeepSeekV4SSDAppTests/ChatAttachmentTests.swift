@@ -78,7 +78,7 @@ final class ChatAttachmentTests: XCTestCase {
 
   func testAttachmentKindsFollowImplementedModelCapabilities() {
     XCTAssertEqual(ChatAttachmentKind.supported(modelID: "mimo-v2.6-flash-rl"), [.image, .document, .audio])
-    for id in ["qwen3.8-flash-next-fp8", "swift1.5-qwen3.8-flash-next-mxfp4"] {
+    for id in ["qwen3.8-flash-next-fp8", "swift1.5-qwen3.8-flash-next-mxfp4", "hy4-flash"] {
       XCTAssertEqual(ChatAttachmentKind.supported(modelID: id), [.image])
     }
     for id in [nil, "unknown", "deepseek-v4-flash-0731"] {
