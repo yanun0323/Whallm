@@ -1,6 +1,6 @@
 # Benchmark
 
-User-provided v1.1.13 Swift1.5 Native measurements are listed first. Qwen results from v1.1.12 and earlier used the previous MLX engine and remain historical reference observations. The datasets are not controlled comparisons between engines or versions.
+User-provided v1.1.13 Swift1.5 Native measurements are listed first, followed by the Hy4-flash preview. Qwen results from v1.1.12 and earlier used the previous MLX engine and remain historical reference observations. The datasets are not controlled comparisons between engines or versions.
 
 ## v1.1.13: Swift1.5 · Native engine
 
@@ -57,6 +57,18 @@ The source’s quick summary and 16K tables show different peak-memory values; t
 | Swift1.5 | 2089 | 512 | 8192 / 512 | 16.4s | 45ms | 499.7 | 22.0 | 39.6s | 219.8 | 15.41 |
 | Swift1.5 | 2089 | 512 | 16384 / 512 | 31.8s | 51ms | 514.7 | 19.5 | 58.1s | 290.8 | 16.22 |
 | Swift1.5 | 2089 | 512 | 32768 / 512 | 1m6s | 50ms | 492.8 | 19.9 | 1m32s | 361.1 | 17.26 |
+
+## Hy4-flash preview · MLX engine (M5 Pro)
+
+Recorded by the user with the built-in **Throughput** test on a local build of the change that adds Hy4-flash (based on `ded828b`). Machine: M5 Pro with 48 GiB memory, macOS 27.2.1. 1,537 slots is the default expert cache (5.7 GiB); other settings were not recorded. Slot count, output limit, temperature and seed are as displayed. Each row is a single run. The rows do not record the cache state, raw run artifacts or output token hashes. They are reference observations, not a controlled comparison with other models or engines.
+
+| Model | Context | Slots | Output limit | Input / Output | TTFT | TPOT | PP tok/s | TG tok/s | Total | Throughput | Peak Memory | Temperature | Seed |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Hy4-flash | Code | 1537 | 128 | 4096 / 128 | 58.1s | 0.3s | 70.5 | 3.7 | 1m32s | 45.9 | 15.68 GiB | 0.0 | 42 |
+| Hy4-flash | Code | 1537 | 128 | 8192 / 128 | 1m31s | 0.3s | 90.3 | 3.7 | 2m5s | 66.3 | 16.22 GiB | 0.0 | 42 |
+| Hy4-flash | Code | 1537 | 128 | 16384 / 128 | 2m26s | 0.3s | 112.4 | 3.9 | 2m59s | 92.4 | 17.17 GiB | 0.0 | 42 |
+
+Prefill and decode have not yet been tuned for Hy4-flash. See the [Hy4-flash development status](docs/hy4-development.md) for the functional checks.
 
 ## DeepSeek V4.1 Native observations
 

@@ -171,6 +171,45 @@
       "prefillThreshold": null
     },
     {
+      "kind": "hy4-flash",
+      "displayName": "Hy4-flash",
+      "kindLabel": "Hy4 Flash",
+      "assistantName": "Hy",
+      "apiModelID": "hy4-flash",
+      "owner": "tencent",
+      "checkpointModelID": "nace-ai/Hy4-flash-MLX-4bit",
+      "checkpointRevision": "5f41b03efbd7b2c8ac82ae31834424770bb44d51",
+      "manifestVersion": 5,
+      "directoryName": "hy4-flash.dsv4",
+      "requiredPaths": [
+        "common.bin",
+        "config.json",
+        "tokenizer/tokenizer.json",
+        "tokenizer/chat_template.jinja",
+        "engram/layer_01.weight.bin",
+        "vision/model.safetensors"
+      ],
+      "features": [
+        "layerMajorPrefill",
+        "imageInput"
+      ],
+      "editableSettings": [
+        "sampling"
+      ],
+      "defaults": {
+        "slots": 1536,
+        "promptCacheEntries": 1,
+        "bf16KVCache": true,
+        "maxTokens": 8192,
+        "temperature": 0.9,
+        "topP": 1.0,
+        "topK": 0
+      },
+      "maximumContext": 1048576,
+      "automaticMemoryGiB": 40,
+      "prefillThreshold": null
+    },
+    {
       "kind": "swift1.5-qwen3.8-flash-next",
       "displayName": "Swift1.5-Qwen3.8-Flash-Next",
       "kindLabel": "Swift1.5 Qwen3.8 Flash Next",

@@ -164,3 +164,57 @@ class GateUpMXFP4Layout:
             gate_up=read(packed, "gate_up.weight"), gate_up_scales=read(packed, "gate_up.scale"),
             down=read(packed, "down.weight"), down_scales=read(packed, "down.scale"),
         )
+
+
+_AFFINE_PROJECTIONS = ("gate_proj", "up_proj", "down_proj")
+_AFFINE_PARTS = ("weight", "scales", "biases")
+
+
+def _affine_slot_regions(model: InstalledModel) -> dict[str, Tensor]:
+    """Installed affine regions plus one fused gate/up view of each part.
+
+    The installer writes every part as gate, up, down, so gate and up rows are
+    adjacent and one matmul produces both halves of the SwiGLU input.
+    """
+    regions = {region.name: region for region in model.expert_regions}
+    if set(regions) != {f"{p}.{part}" for p in _AFFINE_PROJECTIONS for part in _AFFINE_PARTS}:
+        raise ValueError("affine expert blob does not contain the required regions")
+    end = 0
+    for part in _AFFINE_PARTS:
+        gate, up, down = (regions[f"{p}.{part}"] for p in _AFFINE_PROJECTIONS)
+        if (gate.dtype != up.dtype or gate.shape != up.shape
+                or up.offset != gate.offset + gate.length or down.offset != up.offset + up.length
+                or gate.offset != end):
+            raise ValueError("affine gate and up projections are not adjacent")
+        end = down.offset + down.length
+        regions[f"gate_up.{part}"] = Tensor(
+            f"gate_up.{part}", gate.dtype, (gate.shape[0] + up.shape[0], *gate.shape[1:]),
+            gate.offset, gate.length + up.length)
+    if end != model.expert_blob_size:
+        raise ValueError("affine expert slot size does not match the manifest")
+    return regions
+
+
+class AffineGateUpLayout:
+    """MLX affine experts: fused gate/up and down, each with BF16 scales and biases."""
+
+    regions = staticmethod(_affine_slot_regions)
+    batched_regions = tuple(f"{p}.{part}" for part in _AFFINE_PARTS for p in ("gate_up", "down_proj"))
+
+    @staticmethod
+    def _weights(cls, source, read):
+        return cls(
+            gate_up=read(source, "gate_up.weight"), gate_up_scales=read(source, "gate_up.scales"),
+            gate_up_biases=read(source, "gate_up.biases"), down=read(source, "down_proj.weight"),
+            down_scales=read(source, "down_proj.scales"), down_biases=read(source, "down_proj.biases"),
+        )
+
+    @staticmethod
+    def individual(arrays, read):
+        from .expert_cache import AffineExpertWeights
+        return tuple(AffineGateUpLayout._weights(AffineExpertWeights, array, read) for array in arrays)
+
+    @staticmethod
+    def batched(packed, read):
+        from .expert_cache import AffineBatchedExperts
+        return AffineGateUpLayout._weights(AffineBatchedExperts, packed, read)

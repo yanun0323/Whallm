@@ -2,15 +2,16 @@
 
 This project builds a memory-bounded Apple Silicon runtime for
 `DeepSeek-V4-Flash-0731`, `DeepSeek-V4.1-Flash`, `Qwen3.8-Flash-Next`,
-`MiMo-V2.6-Flash-RL`, and `Swift1.5-Qwen3.8-Flash-Next`. Qwen3.8, Swift1.5 and
-DeepSeek V4.1 use a native engine under their original model identities.
+`MiMo-V2.6-Flash-RL`, `Hy4-flash` and `Swift1.5-Qwen3.8-Flash-Next`. Qwen3.8,
+Swift1.5 and DeepSeek V4.1 use a native engine under their original model identities.
 
 ## Ubiquitous language
 
 - **checkpoint**: The pinned Hugging Face model revision and its safetensors shards.
 - **common tensor**: A tensor that the runtime keeps resident. It is not a routed expert tensor.
 - **routed expert**: One model-specific expert. DeepSeek uses `w1`, `w2`, and `w3`.
-  Qwen uses fused `gate_up` and `down`.
+  Qwen uses fused `gate_up` and `down`; Hy4-flash stores affine 4-bit `gate`, `up`
+  and `down` so that gate and up read as one fused `gate_up`.
 - **expert blob**: The canonical packed bytes for one routed expert.
 - **repack plan**: The complete mapping from checkpoint byte ranges to installed model byte ranges.
 - **installed model**: A verified local directory produced from a repack plan.
@@ -27,7 +28,8 @@ DeepSeek V4.1 use a native engine under their original model identities.
 - **DSpark**: The optional speculative decoding module stored under `mtp.*`.
 - **N-gram store**: FP8 N-gram rows stored in `ngram.bin` for read-only row lookup by the Qwen inference engine.
 - **Engram store**: DeepSeek V4.1 FP8 embedding rows and E8M0 scales stored in
-  layer-specific files for read-only row lookup.
+  layer-specific files for read-only row lookup. Hy4-flash stores affine 4-bit rows
+  with BF16 scales and biases in `engram/layer_NN.{weight,scales,biases}.bin`.
 - **model kind**: The stable identity that selects a model support package.
 - **model support package**: The installation rules, model loading, conversation format,
   and state operations needed to support one model kind.
@@ -94,6 +96,22 @@ prompt cache and text streaming, and runs DSpark rounds. DSpark's routed experts
 the main expert cache. Its prompt cache states include the DSpark context. Approximate
 mode and the MLX V4.1 options (packed caches, candidate index, CED, ANE prefill) are
 refused; MLX tuning that does not change outputs is ignored.
+
+## Hy4-flash
+
+`hy4-flash` (API model ID `hy4-flash`) runs on the MLX runtime. It installs the pinned
+`nace-ai/Hy4-flash-MLX-4bit` revision `5f41b03efbd7b2c8ac82ae31834424770bb44d51`
+without requantizing: 41 expert layers of 512 affine 4-bit experts (16 routed per
+token), four Engram stores, the unchanged `vit.*` vision tower in
+`vision/model.safetensors`, and the remaining text tensors in `common.bin`. The DFly2
+drafter is not installed. Engram rows are not rounded through FP8, following Tencent's
+current `engram_fp8_embedding=false`.
+
+Image requests use request-owned vision weights, embeddings and T/H/W positions, with
+the shared image limits. Each merged row of an image ends with a newline token. Hy4-flash
+has no prompt cache, MTP, DSpark, video, audio or documents. The model is a preview:
+small-model reference checks and short full-model smoke checks are not quality or
+performance validation.
 
 ## Prompt cache compatibility and memory
 

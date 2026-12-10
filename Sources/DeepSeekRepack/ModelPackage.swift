@@ -95,6 +95,7 @@ public enum ModelPackages {
     "deepseek-v4.1": DeepSeekV41Package(),
     "qwen3.8-flash-next": QwenPackage(),
     "mimo-v2.6-flash-rl": MiMoPackage(),
+    "hy4-flash": Hy4Package(),
     "swift1.5-qwen3.8-flash-next": SwiftQwenPackage(),
   ]
 
