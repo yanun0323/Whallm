@@ -79,6 +79,9 @@ final class Hy4PackageTests: XCTestCase {
       XCTAssertThrowsError(try Hy4Contract.validate(manifest(omitting: path)), path)
     }
     XCTAssertTrue(ModelKind.hy4Flash.descriptor.supports("imageInput"))
+    XCTAssertTrue(ModelKind.hy4Flash.descriptor.supports("batchedExpertPrefill"))
+    XCTAssertTrue(ModelKind.hy4Flash.descriptor.supports("readyExpertDecode"))
+    XCTAssertEqual(ModelKind.hy4Flash.descriptor.prefillThreshold, 160)
     XCTAssertFalse(ModelKind.hy4Flash.usesNativeEngine)
   }
 

@@ -108,10 +108,10 @@ drafter is not installed. Engram rows are not rounded through FP8, following Ten
 current `engram_fp8_embedding=false`.
 
 Image requests use request-owned vision weights, embeddings and T/H/W positions, with
-the shared image limits. Each merged row of an image ends with a newline token. Hy4-flash
-has no prompt cache, MTP, DSpark, video, audio or documents. The model is a preview:
-small-model reference checks and short full-model smoke checks are not quality or
-performance validation.
+the shared image limits. Each merged row of an image ends with a newline token. Text
+prompts use the prompt cache; image prompts do not. Hy4-flash has no MTP, DSpark,
+video, audio or documents. The model is a preview: small-model reference checks and
+short full-model smoke checks are not quality or performance validation.
 
 ## Prompt cache compatibility and memory
 

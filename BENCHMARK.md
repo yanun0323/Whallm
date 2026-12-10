@@ -1,6 +1,6 @@
 # Benchmark
 
-User-provided v1.1.13 Swift1.5 Native measurements are listed first, followed by the Hy4-flash preview. Qwen results from v1.1.12 and earlier used the previous MLX engine and remain historical reference observations. The datasets are not controlled comparisons between engines or versions.
+User-provided v1.1.13 Swift1.5 Native measurements are listed first, followed by the Hy4-flash preview and its tuning runs. Qwen results from v1.1.12 and earlier used the previous MLX engine and remain historical reference observations. The datasets are not controlled comparisons between engines or versions.
 
 ## v1.1.13: Swift1.5 · Native engine
 
@@ -68,7 +68,64 @@ Recorded by the user with the built-in **Throughput** test on a local build of t
 | Hy4-flash | Code | 1537 | 128 | 8192 / 128 | 1m31s | 0.3s | 90.3 | 3.7 | 2m5s | 66.3 | 16.22 GiB | 0.0 | 42 |
 | Hy4-flash | Code | 1537 | 128 | 16384 / 128 | 2m26s | 0.3s | 112.4 | 3.9 | 2m59s | 92.4 | 17.17 GiB | 0.0 | 42 |
 
-Prefill and decode have not yet been tuned for Hy4-flash. See the [Hy4-flash development status](docs/hy4-development.md) for the functional checks.
+These rows predate the prefill and decode tuning below.
+
+### Prefill and decode tuning (2026-12-10)
+
+Measured with a script that calls `ModelRuntime` directly, not with the App's Throughput test, so the times are not comparable with the table above. Machine: M5 Pro with 48 GiB memory, macOS 27.2.1, MLX 0.32.2. **Before** is commit `cfc8144` with the settings the App then sent for Hy4-flash (`ready_expert_decode=false`, `batched_expert_prefill=false`). **After** is `cfc8144` plus the uncommitted tuning, with its defaults.
+
+Workload: generated Python handler functions followed by "Summarize what this code does.", thinking off, temperature 0, seed 0 and 128 output tokens. Settings: 1,536 expert slots, 4 read workers, 2 prefetch read workers, LFU eviction, cached expert file reads. Each run was a new process with an empty expert cache. The macOS file cache was not cleared; runs went in table order. Each row is a single run.
+
+| Code | Input / output | TTFT | Prefill (tok/s) | Decode (tok/s) | Total | Peak MLX | Expert reads in prefill |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Before | 4,089 / 128 | 28.5s | 143.3 | 4.88 | 54.6s | 13.94 GiB | 76.2 GB |
+| After | 4,089 / 128 | 11.6s | 351.9 | 6.19 | 32.1s | 13.34 GiB | 85.8 GB |
+| Before | 16,377 / 128 | 1m39s | 165.7 | 4.71 | 2m6s | 15.27 GiB | 271.6 GB |
+| After | 16,377 / 128 | 49.7s | 329.3 | 5.79 | 1m12s | 14.11 GiB | 85.7 GB |
+
+SHA-256 of the output text:
+
+- 4,089 tokens: before `b45c0bf88d48f19ad21bd1d61f0af571ffc89b8cb353918c7d68ed61b11158d1`, after `7eef08592f27099db71eb81363458a8ab6e33771367687a77d1ff2161edeaf0e`
+- 16,377 tokens: before `77399a22dbff73cb09798a22d4c212596bb83b1344b370938164225bb5beaad8`, after `bbc1dafbc52351b5f50603c85df2116e7d3a65619d366247b97f941904f2a7d0`
+
+The outputs differ in single near-tie words (for example "that key" and "the key"), from BF16 rounding in different kernels; the content is the same. With 64 output tokens at 4,089 input tokens, prefill with and without batched experts gave identical text. Decode speed varied by up to about 20% between runs of the same code, with the file cache state. See the [Hy4-flash development status](docs/hy4-development.md) for the changes, the functional checks and what limits decode.
+
+### Agent loop with the prompt cache (2026-12-12)
+
+A script that calls `ModelRuntime` directly replays an opencode-like session. The system message holds about 46,000 characters of an agent prompt and this repository's documentation; ten tool definitions follow (read, list, grep, glob and six others that return a refusal). The user asks how Hy4-flash parses tool calls while streaming. The model's tool calls are answered with this repository's files, for six steps. Machine: M5 Pro with 48 GiB memory, macOS 27.2.1, MLX 0.32.2. Code: the commit that adds this section, measured before it was committed. The session and the cache-off requests read Engram rows on one thread, as at `830abdc`; the parallel Engram gather was added after them. Settings: thinking off, temperature 0, seed 0, up to 400 output tokens, 1,536 expert slots, 4 read workers, 2 prefetch read workers, LFU eviction, cached expert file reads, in-memory prompt cache with 2 entries and 8 GiB. Each run is a new process with an empty expert and prompt cache. Each row is a single run.
+
+The session, file cache not cleared beforehand:
+
+| Step | Input tokens | Reused from the prompt cache | TTFT | Output tokens | Decode (tok/s) | Step | Tool calls |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | 19,641 | 0 | 1m53s | 36 | 5.21 | 2m0s | read `hy4/codec.py` |
+| 2 | 23,848 | 19,677 | 21.7s | 46 | 4.69 | 31.3s | grep for the stream parser |
+| 3 | 25,848 | 23,894 | 13.1s | 174 | 5.58 | 44.1s | four reads in `server.py`, `model_support/hy4.py`, `tool_codec.py` |
+| 4 | 30,892 | 26,022 | 28.2s | 56 | 5.48 | 38.2s | grep in `server.py` |
+| 5 | 30,962 | 30,948 | 1.7s | 54 | 5.35 | 11.6s | grep in `runtime/deepseek_v4_ssd` |
+| 6 | 31,538 | 31,016 | 8.1s | 44 | 5.44 | 16.0s | read in `server.py` |
+
+Peak MLX memory was 16.31 GiB. SHA-256 of each step's parsed tool calls (compact JSON of name and arguments):
+
+1. `6e894bde2fcd931085edcada3e36176ae389a259514ed2449c07f75f4540ae75`
+2. `af65aa079978487427f686963ef69af6ae071cbf54c2316db614f1f200fa2aa0`
+3. `8a488da2681a7e6c90a36d7ce3d6afce76795cd204aec2f880f1f8ca85df6b0f`
+4. `1f48c21eabb42a9f2adf1c998689c877ca7e28346f888228933b3273bde2008f`
+5. `63367218790195ce972d61642c029f086d225de73175f8a72ae7cac7600c34a9`
+6. `9ce4a88054777eaac8e00749939c6adf3669ac4904a9b4f9955c337b34c6d2ba`
+
+The same requests with the prompt cache off (`prompt_cache_entries=0`), each generating one token, in one process: step 1 2m1s, step 2 2m31s, step 4 3m27s, step 6 3m11s.
+
+Engram row gathers, serial (as at `830abdc`) and on 16 threads (as committed), replaying steps 1–4 with one output token each. Runs alternated, and each started after reading all 41 expert files (84 GB) to push Engram pages out of the file cache:
+
+| Run | Step 1 (19,641 new tokens) | Step 2 (4,206) | Step 3 (2,000) | Step 4 (5,043) |
+| --- | ---: | ---: | ---: | ---: |
+| Serial | 1m39s | 19.5s | 11.4s | 26.2s |
+| 16 threads | 1m8s | 22.0s | 12.1s | 29.5s |
+| Serial | 1m51s | 22.2s | 12.5s | 29.5s |
+| 16 threads | 1m14s | 24.7s | 12.4s | 30.1s |
+
+These are observations from one session, not a benchmark of agent workloads: the prompt, tools and answers are one example, and the user's opencode session differed. Timing the cold prefill's parts gave 40–54 seconds of Engram reads in 105–125 seconds; the [Hy4-flash development status](docs/hy4-development.md#agent-loop-2026-12-12) has the breakdown.
 
 ## DeepSeek V4.1 Native observations
 

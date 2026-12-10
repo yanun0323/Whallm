@@ -7,6 +7,7 @@ affine 4-bit values in groups of 32; rows are read through the page cache.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import mlx.core as mx
@@ -14,6 +15,13 @@ import numpy as np
 
 from ..io_metrics import request_rows
 from .contract import ENGRAM_DIMENSION, ENGRAM_GROUP_SIZE, engram_parts, engram_path
+
+# A prefill call looks up hundreds of thousands of rows. One gather waits for
+# each absent page in turn and reads about 0.5 GB/s from SSD; asking for the pages
+# first did not change that. Calls with this many rows gather their sorted unique
+# rows on parallel threads instead, so many page reads are in flight at once.
+PARALLEL_GATHER_ROWS = 4_096
+GATHER_THREADS = 16
 
 
 class EngramHash:
@@ -83,21 +91,36 @@ class EngramTable:
         for part, dtype, shape in engram_parts(rows):
             self._maps[part] = np.memmap(root / engram_path(layer, part), mode="r",
                                          dtype=np.dtype(dtype), shape=shape)
+        self._pool: ThreadPoolExecutor | None = None
 
     def __call__(self, row_ids: np.ndarray) -> mx.array:
         """[..., heads] row ids -> [..., heads, 96] BF16 embeddings."""
         flat = np.asarray(row_ids, dtype=np.int64).reshape(-1)
         if flat.size and (flat.min() < 0 or flat.max() >= self.rows):
             raise ValueError("Hy4 Engram row is outside the installed table")
-        for mapped in self._maps.values():
-            request_rows(mapped._mmap, flat, mapped.shape[1] * mapped.dtype.itemsize)
-        weight = mx.array(np.ascontiguousarray(self._maps["weight"][flat]))
-        scales = mx.array(np.ascontiguousarray(self._maps["scales"][flat])).view(mx.bfloat16)
-        biases = mx.array(np.ascontiguousarray(self._maps["biases"][flat])).view(mx.bfloat16)
+        parts = self._gather(flat)
+        weight = mx.array(parts["weight"])
+        scales = mx.array(parts["scales"]).view(mx.bfloat16)
+        biases = mx.array(parts["biases"]).view(mx.bfloat16)
         values = mx.dequantize(weight, scales, biases, group_size=ENGRAM_GROUP_SIZE, bits=4)
         return values.reshape(*np.shape(row_ids), ENGRAM_DIMENSION)
 
+    def _gather(self, flat: np.ndarray) -> dict[str, np.ndarray]:
+        if flat.size < PARALLEL_GATHER_ROWS:
+            for mapped in self._maps.values():
+                request_rows(mapped._mmap, flat, mapped.shape[1] * mapped.dtype.itemsize)
+            return {part: np.ascontiguousarray(mapped[flat]) for part, mapped in self._maps.items()}
+        unique, inverse = np.unique(flat, return_inverse=True)
+        chunks = np.array_split(unique, GATHER_THREADS)
+        if self._pool is None:
+            self._pool = ThreadPoolExecutor(GATHER_THREADS, thread_name_prefix="hy4-engram")
+        return {part: np.concatenate(list(self._pool.map(mapped.__getitem__, chunks)))[inverse]
+                for part, mapped in self._maps.items()}
+
     def close(self) -> None:
+        if self._pool is not None:
+            self._pool.shutdown(wait=True)
+            self._pool = None
         for mapped in self._maps.values():
             mapped._mmap.close()
         self._maps = {}
