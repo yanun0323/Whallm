@@ -33,6 +33,13 @@ public struct ModelKind: RawRepresentable, Codable, Hashable, Sendable {
 
   public static let deepSeekV4 = Self(rawValue: "deepseek-v4")!
   public static let deepSeekV41 = Self(rawValue: "deepseek-v4.1")!
+  public static let deepSeekV41_1017 = Self(rawValue: "deepseek-v4.1-1017")!
+  public static let deepSeekV41_1214 = Self(rawValue: "deepseek-v4.1-1214")!
+  public static let deepSeekV41_1214Uncensored = Self(rawValue: "deepseek-v4.1-1214-uncensored")!
+  public var isDeepSeekV41: Bool {
+    self == .deepSeekV41 || self == .deepSeekV41_1017
+      || self == .deepSeekV41_1214 || self == .deepSeekV41_1214Uncensored
+  }
   public static let qwen3_8FlashNext = Self(rawValue: "qwen3.8-flash-next")!
   public static let mimoV26FlashRL = Self(rawValue: "mimo-v2.6-flash-rl")!
   public static let swift1_5Qwen3_8FlashNext = Self(rawValue: "swift1.5-qwen3.8-flash-next")!
@@ -505,10 +512,26 @@ public struct InstalledManifest: Codable, Equatable, Sendable {
   }
 }
 
+public enum RepackStage: Int, Sendable {
+  case preservingExisting
+  case validatingExisting
+  case copying
+  case finalizing
+}
+
 public struct RepackProgress: Sendable {
   public let copiedBytes: UInt64
   public let downloadedBytes: UInt64
   public let totalBytes: UInt64
+  public let stage: RepackStage
+
+  public init(copiedBytes: UInt64, downloadedBytes: UInt64, totalBytes: UInt64,
+    stage: RepackStage = .copying) {
+    self.copiedBytes = copiedBytes
+    self.downloadedBytes = downloadedBytes
+    self.totalBytes = totalBytes
+    self.stage = stage
+  }
 }
 
 public enum InstalledFileIssueKind: String, Equatable, Sendable {

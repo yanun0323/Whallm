@@ -50,10 +50,12 @@ Both Qwen models use Whallm's own engine, written in C++ and Metal (the **Native
 
 DeepSeek V4.1 also runs on its own Native engine instead of MLX. Your download, model name, API ID and Alias stay the same. Prompt caches saved by the old MLX engine are not reused.
 
+- For checkpoint downloads and repairs, a local Hugging Face read token (`hf auth login`) enables native Xet file downloads. Whallm stages one source shard while prefetching the next, then repacks from those temporary files with 8 MiB resume receipts. This needs temporary space for up to two source shards in addition to the installed model. If that space is unavailable, it uses bounded Xet range transfers. On Macs with at least 64 GiB of RAM, it enables Xet high performance mode. Without a local token, it uses HTTP range requests.
 - **Advanced Settings** covers generation, expert cache size, read workers, Prompt Cache, warmup and DSpark.
 - **Size the expert cache automatically** is on by default. Whallm then uses the memory that is free when the model loads, up to about 72 GiB, and leaves at least 7 GiB or 15% of your Mac's memory for macOS and other apps. A fixed size must hold at least 96 experts.
 - Settings that only worked with MLX are gone, such as approximate mode, ANE projection and the MLX memory guideline. Requests that ask for approximate mode are rejected.
 - **DSpark** guesses several words ahead, then checks them. Its experts share the main expert cache, so it no longer has its own cache size. With greedy sampling, DSpark does not change the text. It helps most with predictable text such as code; on other text it can be a little slower than DSpark off.
+- DSpark installation reads the existing model from disk before and after the download. During installation, the Install button shows the current stage and its header count or bytes processed. Click it again to stop; progress is kept for a retry. Disk checks can take time without network traffic. If Whallm closes during installation, it restores the main model on the next launch. The Model list shows whether DSpark is installed or active for a loaded model.
 - On M5 and later chips, long inputs use the GPU's Neural Accelerators. This has not been measured on an M5 yet.
 - See the [DeepSeek V4.1 observations](../BENCHMARK.md#deepseek-v41-native-observations) for measured performance and remaining validation limits.
 
@@ -99,3 +101,61 @@ See the [MiMo contract and limits](mimo-development.md).
 - Older MTP measurements were made before the current engine. MTP is not faster for every prompt.
 - Some speed-ups have been tested only on small models or on single parts.
 - Very long prompts need more cache memory.
+
+## DeepSeek V4.1 Flash 1017
+
+Select **DeepSeek-V4.1-Flash-1017** in the Model page to install the October
+checkpoint alongside the September release. Both use the native DeepSeek engine.
+The new API model ID is `deepseek-v4.1-flash-1017`; its default installation folder
+is `~/.dsmodel/deepseek-v4.1-flash-1017.dsv4`. Existing September installations,
+settings and Aliases keep their identities. Each checkpoint needs its own weights;
+renaming an old installation or changing its manifest does not upgrade it.
+
+The installer pins revision `1bae0e1088993b9b82de08f59de5be5a34e42170` and
+calculates storage from the repack plan. Expect a roughly 500 GB installation;
+DSpark is additional and must come from the same checkpoint. The existing 64 GiB
+memory guidance and automatic expert cache apply. No 1017 M1 Max throughput result
+is established by these metadata changes.
+
+For metadata inspection before installing weights:
+
+```sh
+swift run -Xswiftc -DWHALLM_LOCAL_BUILD dsv4-repack inspect --model deepseek-v4.1-1017
+```
+
+This reads checkpoint metadata and safetensors headers, not the full weight payload.
+The pinned 1017 configuration and tensor index match September, but its encoder
+contains tool-message fixes and has a separate checksum. Metadata-only regression
+checks can run on any host with Python 3.10 or newer:
+
+```sh
+python3 Scripts/check_v41_contract.py
+```
+
+On the supported macOS development environment, also run `make test`,
+`make test-python` and `python3 Scripts/check_repack_cli.py .build/debug/dsv4-repack`.
+Build the native engine with `Native/DeepSeekNative/build.sh`.
+These checks do not replace numerical validation with the installed checkpoint.
+`Native/DeepSeekNative/check.sh` deliberately requires the September weights because
+its golden continuations were recorded from that checkpoint. For 1017, generate
+an independent MLX reference with `Scripts/deepseek_v41_reference.py` using the
+1017 installation and compare native results for the same tokens and settings;
+do not overwrite September goldens with unverified native output.
+
+## DeepSeek V4.1 Flash 1214
+
+The Model page lists two December checkpoints alongside the September and
+October releases. Both use the native DeepSeek text engine.
+
+| Model | Checkpoint publisher | API model ID |
+| --- | --- | --- |
+| DeepSeek-V4.1-Flash-1214 | DeepSeek | `deepseek-v4.1-flash-1214` |
+| DeepSeek-V4.1-Flash-1214-Uncensored | OpenUncensored | `deepseek-v4.1-flash-1214-uncensored` |
+
+Each entry has its own pinned checkpoint, installation folder, settings, and
+cache. Both use the 1214 prompt encoder. For chat, Whallm keeps the encoder's
+control tokens separate from text in user messages and tool results.
+
+Each installation requires roughly 500 GB of disk space, plus any temporary
+shard staging and optional DSpark files. The installer can use Xet for both
+checkpoints. DSpark files come from the selected checkpoint.

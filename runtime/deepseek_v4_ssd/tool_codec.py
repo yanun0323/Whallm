@@ -17,6 +17,10 @@ V41_ENCODER_SHA256 = (
     "502bdaec8a3fd88ebc24c4721a7038fbe42f2063c664638127056107920035c1"
 )
 
+V41_1017_ENCODER_SHA256 = (
+    "13231c592e958fb39e2af6001dae69d90e7a36b265702b9b390236fb387599e2"
+)
+
 
 @dataclass(frozen=True)
 class ToolChoice:
@@ -530,6 +534,14 @@ def _split_qwen_output(text: str, thinking_mode: str) -> AssistantTurn:
 
 class DeepSeekV41ToolCodec(ToolCodec):
     """The V4.1 encoder has no developer role; it accepts system messages anywhere."""
+
+    def tokenize_encoded_prompt(self, prompt: str, tokenizer) -> list[int] | None:
+        """Preserve the encoder's control-token boundaries for its prompt objects."""
+        prompt_type = getattr(self._encoding, "_Prompt", None)
+        tokenize = getattr(self._encoding, "tokenize_prompt", None)
+        if prompt_type is None or tokenize is None or not isinstance(prompt, prompt_type):
+            return None
+        return list(tokenize(prompt, tokenizer))
 
     def encode(
         self,
