@@ -5,7 +5,8 @@ import XCTest
 
 final class DeepSeekV411017Tests: XCTestCase {
   func testBothCheckpointsUseTheSameMemoryRules() throws {
-    for kind in [ModelKind.deepSeekV41, .deepSeekV41_1017] {
+    for kind in [ModelKind.deepSeekV41, .deepSeekV41_1017, .deepSeekV41_1214,
+                 .deepSeekV41_1214Uncensored] {
       XCTAssertEqual(ExpertMemory.blobBytes(for: kind), 18_800_640)
       XCTAssertEqual(ExpertMemory.totalExperts(for: .expert, kind: kind, manifest: nil), 40 * 384)
       let settings = ModelAdvancedSettings.defaults(for: kind)

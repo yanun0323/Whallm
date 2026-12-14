@@ -97,6 +97,33 @@ def parse_message_from_completion_text(text, thinking_mode):
         )
         self.assertEqual(messages[0]["role"], "developer")
 
+    def test_v41_prompt_tokenization_preserves_encoder_boundaries(self):
+        from deepseek_v4_ssd.generation import ChatInterface
+
+        class EncodedPrompt(str):
+            pass
+
+        seen = []
+        tokenizer = SimpleNamespace(
+            bos_token="<bos>",
+            encode=lambda prompt, add_special_tokens: seen.append(
+                (prompt, add_special_tokens)) or [7],
+        )
+        encoder = SimpleNamespace(
+            _Prompt=EncodedPrompt,
+            tokenize_prompt=lambda prompt, token_source: [1, 2, 3]
+            if token_source is tokenizer and isinstance(prompt, EncodedPrompt) else [],
+        )
+        runtime = SimpleNamespace(tokenizer=tokenizer, _codec=DeepSeekV41ToolCodec(encoder))
+        self.assertEqual(ChatInterface._encode_prompt(runtime, EncodedPrompt("<bos>hello")), [1, 2, 3])
+        self.assertEqual(seen, [])
+        self.assertEqual(ChatInterface._encode_prompt(runtime, "<bos>raw"), [7])
+        self.assertEqual(seen, [("<bos>raw", False)])
+
+        runtime._codec = DeepSeekV41ToolCodec(SimpleNamespace())
+        self.assertEqual(ChatInterface._encode_prompt(runtime, "ordinary"), [7])
+        self.assertEqual(seen[-1], ("ordinary", True))
+
     def test_codec_rejects_an_unverified_encoder(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

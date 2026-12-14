@@ -1141,10 +1141,19 @@ class EngineImpl : public Engine {
     if (engram.count != 2 || [engram[0] intValue] != ENGRAM_LAYER_IDS[0] || [engram[1] intValue] != ENGRAM_LAYER_IDS[1])
       fail("unsupported model: engram_layer_ids");
     const bool september = [manifest[@"modelKind"] isEqualToString:@"deepseek-v4.1"];
-    const bool october = [manifest[@"modelKind"] isEqualToString:@"deepseek-v4.1-1017"] &&
-        [manifest[@"modelID"] isEqualToString:@"deepseek-ai/DeepSeek-V4.1-Flash-1017"] &&
-        [manifest[@"revision"] isEqualToString:@"1bae0e1088993b9b82de08f59de5be5a34e42170"];
-    if ((!september && !october) || [manifest[@"expertBlobSize"] unsignedLongLongValue] != BLOB ||
+    const auto pinned_checkpoint = [&](NSString* kind, NSString* model_id, NSString* revision) {
+      return [manifest[@"modelKind"] isEqualToString:kind] &&
+          [manifest[@"modelID"] isEqualToString:model_id] &&
+          [manifest[@"revision"] isEqualToString:revision];
+    };
+    const bool supported = september ||
+        pinned_checkpoint(@"deepseek-v4.1-1017", @"deepseek-ai/DeepSeek-V4.1-Flash-1017",
+                          @"1bae0e1088993b9b82de08f59de5be5a34e42170") ||
+        pinned_checkpoint(@"deepseek-v4.1-1214", @"deepseek-ai/DeepSeek-V4.1-Flash-1214",
+                          @"1589ebaad349c28fa53ee02584ff0b48c1728522") ||
+        pinned_checkpoint(@"deepseek-v4.1-1214-uncensored", @"OpenUncensored/DeepSeek-V4.1-Flash-1214-Uncensored",
+                          @"7b60ecce700e218b50989e5863c0dc64b075b9a8");
+    if (!supported || [manifest[@"expertBlobSize"] unsignedLongLongValue] != BLOB ||
         [manifest[@"expertCount"] intValue] != EXPERTS || [manifest[@"layerCount"] intValue] != LAYERS)
       fail("unsupported model: expert blob layout");
     const uint32_t offsets[6] = {W1, W1_SCALE, W2, W2_SCALE, W3, W3_SCALE};

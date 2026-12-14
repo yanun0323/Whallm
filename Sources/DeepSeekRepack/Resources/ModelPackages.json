@@ -123,6 +123,82 @@
       "prefillThreshold": null
     },
     {
+      "kind": "deepseek-v4.1-1214",
+      "displayName": "DeepSeek-V4.1-Flash-1214",
+      "kindLabel": "DeepSeek V4.1 1214",
+      "assistantName": "DeepSeek",
+      "apiModelID": "deepseek-v4.1-flash-1214",
+      "owner": "deepseek-ai",
+      "checkpointModelID": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+      "checkpointRevision": "1589ebaad349c28fa53ee02584ff0b48c1728522",
+      "manifestVersion": 3,
+      "directoryName": "deepseek-v4.1-flash-1214.dsv4",
+      "requiredPaths": [
+        "common.bin",
+        "config.json",
+        "encoding/encoding.py",
+        "tokenizer/tokenizer.json",
+        "engram/layer_01.weight.bin",
+        "engram/layer_14.weight.bin"
+      ],
+      "features": [
+        "nativeEngine",
+        "promptCache",
+        "dspark"
+      ],
+      "editableSettings": [],
+      "defaults": {
+        "slots": 1152,
+        "promptCacheEntries": 1,
+        "bf16KVCache": true,
+        "maxTokens": 8192,
+        "temperature": 0.2,
+        "topP": 0.98,
+        "topK": 0
+      },
+      "maximumContext": 1048576,
+      "automaticMemoryGiB": 0,
+      "prefillThreshold": null
+    },
+    {
+      "kind": "deepseek-v4.1-1214-uncensored",
+      "displayName": "DeepSeek-V4.1-Flash-1214-Uncensored",
+      "kindLabel": "DeepSeek V4.1 1214 Uncensored",
+      "assistantName": "DeepSeek",
+      "apiModelID": "deepseek-v4.1-flash-1214-uncensored",
+      "owner": "OpenUncensored",
+      "checkpointModelID": "OpenUncensored/DeepSeek-V4.1-Flash-1214-Uncensored",
+      "checkpointRevision": "7b60ecce700e218b50989e5863c0dc64b075b9a8",
+      "manifestVersion": 3,
+      "directoryName": "deepseek-v4.1-flash-1214-uncensored.dsv4",
+      "requiredPaths": [
+        "common.bin",
+        "config.json",
+        "encoding/encoding.py",
+        "tokenizer/tokenizer.json",
+        "engram/layer_01.weight.bin",
+        "engram/layer_14.weight.bin"
+      ],
+      "features": [
+        "nativeEngine",
+        "promptCache",
+        "dspark"
+      ],
+      "editableSettings": [],
+      "defaults": {
+        "slots": 1152,
+        "promptCacheEntries": 1,
+        "bf16KVCache": true,
+        "maxTokens": 8192,
+        "temperature": 0.2,
+        "topP": 0.98,
+        "topK": 0
+      },
+      "maximumContext": 1048576,
+      "automaticMemoryGiB": 0,
+      "prefillThreshold": null
+    },
+    {
       "kind": "qwen3.8-flash-next",
       "displayName": "Qwen3.8-Flash-Next",
       "kindLabel": "Qwen3.8 Flash Next",

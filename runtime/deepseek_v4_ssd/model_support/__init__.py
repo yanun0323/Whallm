@@ -2,7 +2,7 @@
 
 from functools import lru_cache
 
-from .catalog import BY_KIND, DESCRIPTORS
+from .catalog import BY_KIND, DEEPSEEK_V41_MODEL_KINDS, DESCRIPTORS
 
 
 def support_types():
@@ -13,8 +13,7 @@ def support_types():
 
     return {
         "deepseek-v4": DeepSeekV4Support,
-        "deepseek-v4.1": NativeDeepSeekV41Support,
-        "deepseek-v4.1-1017": NativeDeepSeekV41Support,
+        **dict.fromkeys(DEEPSEEK_V41_MODEL_KINDS, NativeDeepSeekV41Support),
         "qwen3.8-flash-next": NativeQwenSupport,
         "mimo-v2.6-flash-rl": MiMoSupport,
         "swift1.5-qwen3.8-flash-next": NativeQwenSupport,

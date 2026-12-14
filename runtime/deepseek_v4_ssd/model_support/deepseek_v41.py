@@ -3,6 +3,10 @@ from __future__ import annotations
 from ..cancellation import check_cancelled
 from ..expert_layout import FusedMXFP4Layout
 from .base import ModelSupport
+from .catalog import DEEPSEEK_V41_1214_MODEL_KINDS
+
+
+V41_1214_ENCODER_SHA256 = "bd194ea0bb5f65f0ceb16d9c7264edcc78e7abfee39b3722d943813626c5487f"
 
 
 class DeepSeekV41Support(ModelSupport):
@@ -28,7 +32,12 @@ class DeepSeekV41Support(ModelSupport):
 
     def open_codec(self, root, tokenizer):
         from ..tool_codec import V41_ENCODER_SHA256, V41_1017_ENCODER_SHA256, DeepSeekV41ToolCodec
-        digest = V41_1017_ENCODER_SHA256 if self.descriptor.kind == "deepseek-v4.1-1017" else V41_ENCODER_SHA256
+        if self.descriptor.kind in DEEPSEEK_V41_1214_MODEL_KINDS:
+            digest = V41_1214_ENCODER_SHA256
+        elif self.descriptor.kind == "deepseek-v4.1-1017":
+            digest = V41_1017_ENCODER_SHA256
+        else:
+            digest = V41_ENCODER_SHA256
         return DeepSeekV41ToolCodec.from_encoder(root / "encoding/encoding.py", digest)
 
     def make_tool_stream_parser(self, thinking_mode):

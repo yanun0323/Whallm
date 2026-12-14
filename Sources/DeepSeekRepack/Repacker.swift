@@ -108,7 +108,11 @@ struct Repacker {
 
   init(source: any CheckpointSource) {
     if let huggingFace = source as? HuggingFaceSource,
-      huggingFace.modelID.hasPrefix("deepseek-ai/DeepSeek-V4.1-Flash"),
+      ModelPackages.descriptors.contains(where: {
+        $0.checkpointModelID == huggingFace.modelID
+          && $0.checkpointRevision == huggingFace.revision
+          && ModelKind(rawValue: $0.kind)?.isDeepSeekV41 == true
+      }),
       let runtime = XetRuntime.current(), XetRuntime.hasReadToken()
     {
       self.source = XetCheckpointSource(base: huggingFace, runtime: runtime)
