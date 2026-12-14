@@ -29,8 +29,9 @@ Whallm 讓你在 Apple Silicon Mac 上執行比記憶體更大的語言模型：
 | DeepSeek V4.1 | 文字 | >458 GiB |
 | DeepSeek V4 | 文字 | 見 App |
 | MiMo (預覽版) | 文字、圖片、短 WAV 音訊、部分文件 | 見 App |
+| Hy4-flash (預覽版) | 文字、圖片 | 約 123 GiB |
 
-DeepSeek V4.1 **光是專家與 Engram 就需要約 458 GiB**，另有其他權重。Qwen 的大小已包含圖片權重。詳細設定與輸入限制見[模型與 API 參考（英文）](docs/usage.md)。
+DeepSeek V4.1 **光是專家與 Engram 就需要約 458 GiB**，另有其他權重。Qwen 與 Hy4-flash 的大小已包含圖片權重。詳細設定與輸入限制見[模型與 API 參考（英文）](docs/usage.md)。
 
 ## 快速開始
 
@@ -86,6 +87,7 @@ API model ID 可透過 `GET /v1/models` 或[模型 ID 表（英文）](docs/usag
 
 - **同一時間只載入一個模型、處理一個請求。** 長提示詞需要更多快取記憶體。
 - **MiMo 仍是預覽版**，不支援影片與音訊輸出。Qwen 支援靜態圖片，不接受音訊、影片或文件。
+- **Hy4-flash 仍是預覽版**，只接受文字與靜態圖片。
 - 工具由用戶端執行，不是 Whallm。完整 Pi／Codex 工作階段與廣泛模型品質尚未完整驗證。
 - 速度受 SSD、提示詞與設定影響；加速功能不是對每個提示詞都更快。
 
@@ -99,6 +101,7 @@ API model ID 可透過 `GET /v1/models` 或[模型 ID 表（英文）](docs/usag
 - [完整效能測試與歷史結果](BENCHMARK.md)
 - [版本說明與升級步驟](Packaging/ReleaseNotes/1.1.13.md)
 - [MiMo 預覽版狀態](docs/mimo-development.md)
+- [Hy4-flash 預覽版狀態](docs/hy4-development.md)
 
 ## 授權
 

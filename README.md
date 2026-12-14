@@ -29,8 +29,9 @@ Whallm runs language models larger than your Mac’s memory on Apple Silicon. It
 | DeepSeek V4.1 | Text | >458 GiB |
 | DeepSeek V4 | Text | See app |
 | MiMo (preview) | Text, images, short WAV audio, some documents | See app |
+| Hy4-flash (preview) | Text, images | ~123 GiB |
 
-DeepSeek V4.1 needs about **458 GiB for experts and Engram alone**, plus other weights. Qwen sizes include image weights. See [model settings and input limits](docs/usage.md) for details.
+DeepSeek V4.1 needs about **458 GiB for experts and Engram alone**, plus other weights. Qwen and Hy4-flash sizes include image weights. See [model settings and input limits](docs/usage.md) for details.
 
 ## Quick start
 
@@ -86,6 +87,7 @@ See the [Codex configuration reference](https://developers.openai.com/codex/conf
 
 - **One loaded model and one request at a time.** Long prompts need more cache memory.
 - **MiMo is a preview**; video and audio output are not supported. Qwen accepts still images, not audio, video or documents.
+- **Hy4-flash is a preview**; it accepts text and still images only.
 - Tool calls are executed by your client, not Whallm. Full Pi/Codex sessions and broad model quality are not fully validated.
 - Speed depends on SSD, prompt and settings; acceleration is not faster for every prompt.
 
@@ -97,6 +99,7 @@ See the [Codex configuration reference](https://developers.openai.com/codex/conf
 - [Complete benchmarks and historical results](BENCHMARK.md)
 - [Release notes and upgrade steps](Packaging/ReleaseNotes/1.1.13.md)
 - [MiMo preview status](docs/mimo-development.md)
+- [Hy4-flash preview status](docs/hy4-development.md)
 
 ## License
 

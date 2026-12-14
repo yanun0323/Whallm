@@ -35,6 +35,7 @@ public struct ModelKind: RawRepresentable, Codable, Hashable, Sendable {
   public static let deepSeekV41 = Self(rawValue: "deepseek-v4.1")!
   public static let qwen3_8FlashNext = Self(rawValue: "qwen3.8-flash-next")!
   public static let mimoV26FlashRL = Self(rawValue: "mimo-v2.6-flash-rl")!
+  public static let hy4Flash = Self(rawValue: "hy4-flash")!
   public static let swift1_5Qwen3_8FlashNext = Self(rawValue: "swift1.5-qwen3.8-flash-next")!
   /// Checkpoint family, independent of the inference engine.
   public var isQwen: Bool {

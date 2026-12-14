@@ -68,6 +68,27 @@ class QwenExpertWeights:
 
 
 @dataclass(frozen=True)
+class AffineExpertWeights:
+    """One expert's MLX affine projections; gate and up share one fused matrix."""
+    gate_up: mx.array
+    gate_up_scales: mx.array
+    gate_up_biases: mx.array
+    down: mx.array
+    down_scales: mx.array
+    down_biases: mx.array
+
+
+@dataclass(frozen=True)
+class AffineBatchedExperts:
+    gate_up: mx.array
+    gate_up_scales: mx.array
+    gate_up_biases: mx.array
+    down: mx.array
+    down_scales: mx.array
+    down_biases: mx.array
+
+
+@dataclass(frozen=True)
 class QwenBatchedExperts:
     gate_up: mx.array
     gate_up_scales: mx.array
@@ -491,6 +512,9 @@ class _SlotPool:
         value = packed[offset : offset + region.length]
         if region.dtype == "U32":
             return value.view(mx.uint32).reshape(region.shape)
+        if region.dtype == "BF16":
+            # Affine experts keep BF16 scales and biases next to their weights.
+            return value.view(mx.bfloat16).reshape(region.shape)
         value = value.reshape(region.shape)
         if region.dtype == "I8":
             value = value.view(mx.int8)
@@ -565,12 +589,10 @@ class _SlotPool:
             # Slice/reshape preserves contiguous batched projections for gather_qmm.
             shape = (self._model.expert_count, *region.shape)
             if region.dtype != "U32":
-                if region.shape[-1] % 4:
-                    raise ValueError("batched expert regions must be 4-byte aligned")
-                shape = (*shape[:-1], shape[-1] // 4)
+                shape = (*shape[:-1], _row_words(region))
             end = offset + self._model.expert_count * expert_stride
             value = packed[offset // 4:end // 4].reshape(shape)
-            return value if region.dtype == "U32" or name.endswith(".weight") else value.view(mx.uint8)
+            return _batched_view(value, region)
         region = Tensor(region.name, region.dtype, region.shape, offset, region.length)
         if region.dtype == "U32":
             shape = (self._model.expert_count, *region.shape)
@@ -588,13 +610,9 @@ class _SlotPool:
                 ),
                 offset=region.offset // 4,
             )
-        if (
-            expert_stride % 4
-            or region.offset % 4
-            or region.shape[-1] % 4
-        ):
+        if expert_stride % 4 or region.offset % 4:
             raise ValueError("batched expert regions must be 4-byte aligned")
-        packed_shape = (*region.shape[:-1], region.shape[-1] // 4)
+        packed_shape = (*region.shape[:-1], _row_words(region))
         shape = (self._model.expert_count, *packed_shape)
         row_strides = []
         stride = 1
@@ -607,7 +625,22 @@ class _SlotPool:
             strides=(expert_stride // 4, *reversed(row_strides)),
             offset=region.offset // 4,
         )
-        return value if name.endswith(".weight") else value.view(mx.uint8)
+        return _batched_view(value, region)
+
+
+def _row_words(region: Tensor) -> int:
+    """32-bit words in one row of a non-U32 region read from a U32 layer buffer."""
+    row_bytes = region.shape[-1] * (2 if region.dtype == "BF16" else 1)
+    if row_bytes % 4:
+        raise ValueError("batched expert regions must be 4-byte aligned")
+    return row_bytes // 4
+
+
+def _batched_view(value: mx.array, region: Tensor) -> mx.array:
+    """Give a U32 layer-buffer view the element type its kernel reads."""
+    if region.dtype == "U32" or (region.dtype != "BF16" and region.name.endswith(".weight")):
+        return value
+    return value.view(mx.bfloat16 if region.dtype == "BF16" else mx.uint8)
 
 
 class _StagedSlotPool(_SlotPool):

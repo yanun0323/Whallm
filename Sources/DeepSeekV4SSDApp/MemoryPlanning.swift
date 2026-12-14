@@ -6,8 +6,10 @@ enum ExpertMemory {
 
   /// Fewest expert cache slots a model kind runs with. The native DeepSeek engine
   /// reserves the experts of up to 15 decode tokens (6 each) in one step.
+  /// Hy4-flash routes each token to 16 experts.
   static func minimumSlots(for kind: ModelKind) -> Int {
     if kind.usesNativeEngine && !kind.isQwen { return 96 }
+    if kind == .hy4Flash { return 16 }
     return kind.usesQwenEngine || kind.usesNativeEngine ? 10 : 6
   }
 
@@ -24,6 +26,7 @@ enum ExpertMemory {
     case .deepSeekV4, .mimoV26FlashRL: 13_369_344
     case .deepSeekV41: 18_800_640
     case .qwen3_8FlashNext, .swift1_5Qwen3_8FlashNext: 2_611_200
+    case .hy4Flash: 3_981_312
     default: 0
     }
   }
@@ -76,7 +79,7 @@ enum ExpertMemory {
   private static func fallbackExpertsPerLayer(_ kind: ModelKind) -> Int {
     switch kind {
     case .deepSeekV41: 384
-    case .qwen3_8FlashNext, .swift1_5Qwen3_8FlashNext: 512
+    case .qwen3_8FlashNext, .swift1_5Qwen3_8FlashNext, .hy4Flash: 512
     default: 256
     }
   }
@@ -86,6 +89,7 @@ enum ExpertMemory {
     case .deepSeekV4: 43
     case .deepSeekV41: 40
     case .mimoV26FlashRL: 47
+    case .hy4Flash: 41
     case .qwen3_8FlashNext, .swift1_5Qwen3_8FlashNext: 48
     default: 1
     }

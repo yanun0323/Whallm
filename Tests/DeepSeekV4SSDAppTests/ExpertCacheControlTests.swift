@@ -95,6 +95,10 @@ final class ExpertCacheControlTests: XCTestCase {
     XCTAssertEqual(ExpertMemory.totalExperts(for: .expert, kind: .deepSeekV41, manifest: nil), 15_360)
     XCTAssertEqual(ExpertMemory.totalExperts(for: .mtp, kind: .qwen3_8FlashNext, manifest: nil), 512)
     XCTAssertEqual(ExpertMemory.totalExperts(for: .dspark, kind: .deepSeekV4, manifest: nil), 768)
+    // Hy4-flash: 41 expert layers of 512 experts, 16 routed per token.
+    XCTAssertEqual(ExpertMemory.totalExperts(for: .expert, kind: .hy4Flash, manifest: nil), 20_992)
+    XCTAssertEqual(ExpertMemory.minimumSlots(for: .hy4Flash), 16)
+    XCTAssertNoThrow(try ModelAdvancedSettings.defaults(for: .hy4Flash).validate(for: .hy4Flash))
     // Both Qwen kinds default to 8.5% of 24576 experts and to every MTP expert.
     for kind in [ModelKind.qwen3_8FlashNext, .swift1_5Qwen3_8FlashNext] {
       let blob = ExpertMemory.blobBytes(for: kind)

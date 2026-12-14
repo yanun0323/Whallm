@@ -7,6 +7,7 @@ from .catalog import BY_KIND, DESCRIPTORS
 
 def support_types():
     from .deepseek_v4 import DeepSeekV4Support
+    from .hy4 import Hy4Support
     from .mimo import MiMoSupport
     from .native_deepseek import NativeDeepSeekV41Support
     from .native_qwen import NativeQwenSupport
@@ -16,6 +17,7 @@ def support_types():
         "deepseek-v4.1": NativeDeepSeekV41Support,
         "qwen3.8-flash-next": NativeQwenSupport,
         "mimo-v2.6-flash-rl": MiMoSupport,
+        "hy4-flash": Hy4Support,
         "swift1.5-qwen3.8-flash-next": NativeQwenSupport,
     }
 

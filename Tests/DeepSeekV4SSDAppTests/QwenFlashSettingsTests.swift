@@ -38,7 +38,7 @@ final class QwenFlashSettingsTests: XCTestCase {
     var qwenOnly = ModelAdvancedSettings.defaults(for: .qwen3_8FlashNext)
     qwenOnly.qwenExpertWaveSlots = 32
     qwenOnly.qwenNgramIO = "pread"
-    for kind in [ModelKind.deepSeekV4, .deepSeekV41, .mimoV26FlashRL] {
+    for kind in [ModelKind.deepSeekV4, .deepSeekV41, .mimoV26FlashRL, .hy4Flash] {
       let other = qwenOnly.normalized(for: kind)
       XCTAssertEqual(other.qwenExpertWaveSlots, 0)
       XCTAssertEqual(other.qwenNgramIO, "mmap")
@@ -137,7 +137,7 @@ final class QwenFlashSettingsTests: XCTestCase {
     }
     var qwen = ModelAdvancedSettings.defaults(for: .qwen3_8FlashNext)
     qwen.qwen8BitCommonTensors = true
-    for kind in [ModelKind.deepSeekV4, .deepSeekV41, .mimoV26FlashRL] {
+    for kind in [ModelKind.deepSeekV4, .deepSeekV41, .mimoV26FlashRL, .hy4Flash] {
       let other = qwen.normalized(for: kind)
       XCTAssertEqual(other.qwen8BitCommonTensors, false)
       XCTAssertEqual(try object(catalog(other, kind: kind).models[0].runtime)["qwen_8bit_common_tensors"]
