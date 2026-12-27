@@ -559,9 +559,12 @@ class ModelManager:
             installed = runtime.installed
             cache = runtime.expert_cache
             cache_metrics = cache.metrics
-            ane_controller = getattr(
-                getattr(runtime, "model", None), "ane_prefill", None
-            )
+            model = getattr(runtime, "model", None)
+            ane_controller = getattr(model, "ane_prefill", None)
+            # Native DeepSeek loads DSpark into the engine before the first request.
+            dspark_enabled = getattr(getattr(runtime, "engine", None), "has_dspark", None)
+            if dspark_enabled is None:
+                dspark_enabled = bool(getattr(model, "dspark", None))
             ane_status = (
                 ane_controller.snapshot()
                 if ane_controller is not None
@@ -610,9 +613,7 @@ class ModelManager:
                         cache, "direct_io_alignment", 0
                     ),
                     "dspark_available": installed.has_dspark,
-                    "dspark_enabled": bool(
-                        getattr(getattr(runtime, "model", None), "dspark", None)
-                    ),
+                    "dspark_enabled": dspark_enabled,
                     "dspark_prompt_cache": config.dspark_prompt_cache,
                     "dspark_fallback_enabled": config.dspark_fallback_enabled,
                     "dspark_sequential_verification": (
