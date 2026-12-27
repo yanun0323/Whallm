@@ -116,6 +116,8 @@ struct CLI {
     case "deepseek-v4", "deepseek-v4-flash-0731": return .deepSeekV4
     case "deepseek-v4.1", "deepseek-v4.1-flash", "deepseek-flash": return .deepSeekV41
     case "deepseek-v4.1-1017", "deepseek-v4.1-flash-1017": return .deepSeekV41_1017
+    case "deepseek-v4.1-1214", "deepseek-v4.1-flash-1214": return .deepSeekV41_1214
+    case "deepseek-v4.1-1214-uncensored", "deepseek-v4.1-flash-1214-uncensored": return .deepSeekV41_1214Uncensored
     case "qwen3.8-flash-next": return .qwen3_8FlashNext
     default: throw RepackError.invalidPlan("unknown model \(value)")
     }
@@ -170,10 +172,12 @@ struct CLI {
     print(
       """
       Usage:
-        dsv4-repack inspect [--model deepseek-v4.1|deepseek-v4.1-1017|qwen3.8-flash-next]
-        dsv4-repack inspect-dspark [--model deepseek-v4|deepseek-v4.1|deepseek-v4.1-1017]
-        dsv4-repack plan [--model deepseek-v4.1|deepseek-v4.1-1017|qwen3.8-flash-next] --output plan.json
-        dsv4-repack repack [--model deepseek-v4.1|deepseek-v4.1-1017|qwen3.8-flash-next] --output MODEL.dsv4 [--plan plan.json]
+        dsv4-repack inspect [--model MODEL]
+        dsv4-repack inspect-dspark [--model MODEL]
+        dsv4-repack plan [--model MODEL] --output plan.json
+        dsv4-repack repack [--model MODEL] --output MODEL.dsv4 [--plan plan.json]
+        MODEL includes deepseek-v4.1, deepseek-v4.1-1017, deepseek-v4.1-1214,
+        deepseek-v4.1-1214-uncensored, and qwen3.8-flash-next.
         dsv4-repack verify --model deepseek-v4-flash-0731.dsv4
         dsv4-repack install-dspark --model deepseek-v4-flash-0731.dsv4
         dsv4-repack install-mtp --model qwen3.8-flash-next.dsv4

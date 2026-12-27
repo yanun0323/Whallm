@@ -7,7 +7,8 @@ final class DSparkSizeTests: XCTestCase {
   @MainActor
   func testFailureAllowsRetryAndSuccessfulSizeIsCachedPerModel() async {
     let library = ModelLibrary(defaults: UserDefaults(suiteName: UUID().uuidString)!)
-    for kind in [ModelKind.deepSeekV4, .deepSeekV41, .deepSeekV41_1017] {
+    for kind in [ModelKind.deepSeekV4, .deepSeekV41, .deepSeekV41_1017,
+                 .deepSeekV41_1214, .deepSeekV41_1214Uncensored] {
       XCTAssertFalse(library.canRetryDSparkSize(for: kind))
       await library.refreshDSparkSize(for: kind) { _ in throw URLError(.timedOut) }
       XCTAssertTrue(library.canRetryDSparkSize(for: kind))

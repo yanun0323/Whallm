@@ -46,6 +46,18 @@ final class DeepSeekV41DSparkTests: XCTestCase {
     XCTAssertEqual(plan.copies.filter { $0.destinationFile.hasPrefix("dspark/experts/") }.count, 3 * 128 * 6)
     XCTAssertEqual(plan.commonTensors.count, 1)
     for includeDSpark in [false, true] {
+      for kind in [ModelKind.deepSeekV41_1214, .deepSeekV41_1214Uncensored] {
+        let december = try DeepSeekV41Planner.makePlan(
+          index: index, tensors: tensors, includeDSpark: includeDSpark, kind: kind)
+        XCTAssertEqual(december.modelKind, kind)
+        XCTAssertEqual(december.modelID, kind.descriptor.checkpointModelID)
+        XCTAssertEqual(december.revision, kind.descriptor.checkpointRevision)
+        XCTAssertEqual(december.files, includeDSpark ? plan.files : main.files)
+        XCTAssertEqual(december.copies, includeDSpark ? plan.copies : main.copies)
+        XCTAssertNoThrow(try DeepSeekV41Contract.validate(december, kind: kind))
+        let other = kind == .deepSeekV41_1214 ? ModelKind.deepSeekV41_1214Uncensored : .deepSeekV41_1214
+        XCTAssertThrowsError(try DeepSeekV41Contract.validate(december, kind: other))
+      }
       let october = try DeepSeekV41Planner.makePlan(
         index: index, tensors: tensors, includeDSpark: includeDSpark, kind: .deepSeekV41_1017)
       XCTAssertEqual(october.modelKind, .deepSeekV41_1017)

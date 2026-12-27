@@ -1,6 +1,7 @@
 """Metadata-only V4.1 checkpoint checks; no weights or GPU operations."""
 import json
 from pathlib import Path
+from itertools import permutations
 from unittest.mock import patch
 import unittest
 
@@ -8,7 +9,8 @@ from deepseek_v4_ssd.manifest import InstalledModel
 from deepseek_v4_ssd.model_support.catalog import BY_KIND, _catalog_path
 from deepseek_v4_ssd.model_support.native_deepseek import NativeDeepSeekV41Support
 
-KINDS = ("deepseek-v4.1", "deepseek-v4.1-1017")
+KINDS = ("deepseek-v4.1", "deepseek-v4.1-1017",
+         "deepseek-v4.1-1214", "deepseek-v4.1-1214-uncensored")
 
 
 def manifest(kind, dspark=False):
@@ -34,7 +36,7 @@ def manifest(kind, dspark=False):
 
 
 class CheckpointContractTests(unittest.TestCase):
-    def test_both_checkpoints_keep_their_identity_with_and_without_dspark(self):
+    def test_checkpoints_keep_their_identity_with_and_without_dspark(self):
         for kind in KINDS:
             for dspark in (False, True):
                 with self.subTest(kind=kind, dspark=dspark):
@@ -45,7 +47,7 @@ class CheckpointContractTests(unittest.TestCase):
                     self.assertTrue(InstalledModel.is_deepseek_v41.fget(type("Model", (), {"model_kind": kind})()))
 
     def test_crossed_and_unpinned_checkpoint_identities_are_rejected(self):
-        for kind, other in (KINDS, KINDS[::-1]):
+        for kind, other in permutations(KINDS, 2):
             support = NativeDeepSeekV41Support(BY_KIND[kind])
             for field in ("modelKind", "modelID", "revision"):
                 invalid = manifest(kind)
@@ -74,24 +76,29 @@ class CheckpointContractTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             support.manifest_contract(raw)
 
-    def test_each_checkpoint_requires_its_own_encoder_checksum(self):
+    def test_each_checkpoint_requires_the_correct_encoder_checksum(self):
+        from deepseek_v4_ssd.model_support.deepseek_v41 import V41_1214_ENCODER_SHA256
         from deepseek_v4_ssd.tool_codec import (
             DeepSeekV41ToolCodec, V41_ENCODER_SHA256, V41_1017_ENCODER_SHA256)
         self.assertNotEqual(V41_ENCODER_SHA256, V41_1017_ENCODER_SHA256)
-        for kind, digest in zip(KINDS, (V41_ENCODER_SHA256, V41_1017_ENCODER_SHA256)):
+        digests = (V41_ENCODER_SHA256, V41_1017_ENCODER_SHA256,
+                   V41_1214_ENCODER_SHA256, V41_1214_ENCODER_SHA256)
+        for kind, digest in zip(KINDS, digests):
             with patch.object(DeepSeekV41ToolCodec, "from_encoder") as open_encoder:
                 NativeDeepSeekV41Support(BY_KIND[kind]).open_codec(Path("/model"), None)
             open_encoder.assert_called_once_with(Path("/model/encoding/encoding.py"), digest)
 
     def test_catalog_separates_installations_api_ids_and_cache_identity(self):
         catalog = {item["kind"]: item for item in json.loads(_catalog_path().read_text())["models"]}
-        old, new = (catalog[kind] for kind in KINDS)
+        entries = [catalog[kind] for kind in KINDS]
         for key in ("directoryName", "apiModelID", "checkpointModelID", "checkpointRevision"):
-            self.assertNotEqual(old[key], new[key])
+            self.assertEqual(len({entry[key] for entry in entries}), len(entries))
+        old, new = entries[:2]
         self.assertEqual(old["checkpointRevision"], "dba1be0a40aa45a94ad051997016db3960a90277")
         self.assertEqual(new["checkpointRevision"], "1bae0e1088993b9b82de08f59de5be5a34e42170")
-        self.assertIn("nativeEngine", new["features"])
-        self.assertEqual(old["requiredPaths"], new["requiredPaths"])
+        for entry in entries:
+            self.assertIn("nativeEngine", entry["features"])
+            self.assertEqual(old["requiredPaths"], entry["requiredPaths"])
 
 
 if __name__ == "__main__":

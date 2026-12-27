@@ -141,3 +141,21 @@ its golden continuations were recorded from that checkpoint. For 1017, generate
 an independent MLX reference with `Scripts/deepseek_v41_reference.py` using the
 1017 installation and compare native results for the same tokens and settings;
 do not overwrite September goldens with unverified native output.
+
+## DeepSeek V4.1 Flash 1214
+
+The Model page lists two December checkpoints alongside the September and
+October releases. Both use the native DeepSeek text engine.
+
+| Model | Checkpoint publisher | API model ID |
+| --- | --- | --- |
+| DeepSeek-V4.1-Flash-1214 | DeepSeek | `deepseek-v4.1-flash-1214` |
+| DeepSeek-V4.1-Flash-1214-Uncensored | OpenUncensored | `deepseek-v4.1-flash-1214-uncensored` |
+
+Each entry has its own pinned checkpoint, installation folder, settings, and
+cache. Both use the 1214 prompt encoder. For chat, Whallm keeps the encoder's
+control tokens separate from text in user messages and tool results.
+
+Each installation requires roughly 500 GB of disk space, plus any temporary
+shard staging and optional DSpark files. The installer can use Xet for both
+checkpoints. DSpark files come from the selected checkpoint.
