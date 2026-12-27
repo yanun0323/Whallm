@@ -1320,6 +1320,12 @@ class ChatInterface:
         return self.support.make_tool_stream_parser(thinking_mode)
 
     def _encode_prompt(self, prompt: str) -> list[int]:
+        codec = getattr(self, "_codec", None)
+        tokenize = getattr(codec, "tokenize_encoded_prompt", None)
+        if tokenize is not None:
+            tokens = tokenize(prompt, self.tokenizer)
+            if tokens is not None:
+                return tokens
         add_special_tokens = self.tokenizer.bos_token is None or not prompt.startswith(
             self.tokenizer.bos_token
         )
@@ -1543,7 +1549,7 @@ class ModelRuntime(ChatInterface):
                 try:
                     if dspark is not None:
                         dspark_prefilled = reused_tokens
-                        if use_layer_major and self.installed.model_kind == "deepseek-v4.1":
+                        if use_layer_major and self.installed.is_deepseek_v41:
                             from .model_support.deepseek_v41 import _deepseek_v41_layer_major_prefill
                             if reused_tokens == 0:
                                 dspark.reset_cache()

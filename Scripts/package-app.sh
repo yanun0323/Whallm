@@ -9,6 +9,16 @@ zip_path=$output_root/Whallm-macOS-arm64.zip
 app_version=${APP_VERSION:-1.0.0}
 build_version=${BUILD_VERSION:-$app_version}
 build_flavor=${WHALLM_BUILD_FLAVOR:-distribution}
+skip_app_launch_checks=${SKIP_APP_LAUNCH_CHECKS:-0}
+if [[ $skip_app_launch_checks != 0 && $skip_app_launch_checks != 1 ]]; then
+  print -u2 "SKIP_APP_LAUNCH_CHECKS must be 0 or 1."
+  exit 1
+fi
+if [[ $skip_app_launch_checks == 1 &&
+      ( $build_flavor != local || -n ${NOTARY_PROFILE:-} ) ]]; then
+  print -u2 "Skipping App launch checks is only allowed for non-notarized local builds."
+  exit 1
+fi
 prefill_sync=${WHALLM_QWEN_PREFILL_SYNC:-0}
 masked_off=${WHALLM_QWEN_QSA_MASKED_PREFILL_OFF:-0}
 if [[ $prefill_sync != 0 && $prefill_sync != 1 ]]; then
@@ -67,6 +77,14 @@ for package in ("mlx", "mlx-metal"):
     actual = importlib.metadata.version(package)
     if actual != expected:
         raise SystemExit(f"{package}=={actual}; packaging requires {expected}. "
+                         "Install requirements.txt in the selected Python environment first.")
+for package in ("huggingface_hub", "hf-xet"):
+    required = next(line.split("==", 1)[1] for line in
+                    Path(sys.argv[1]).read_text().splitlines()
+                    if line.startswith(f"{package}=="))
+    actual = importlib.metadata.version(package)
+    if actual != required:
+        raise SystemExit(f"{package}=={actual}; packaging requires {required}. "
                          "Install requirements.txt in the selected Python environment first.")
 PY
 

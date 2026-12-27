@@ -2,6 +2,10 @@
 set -euo pipefail
 
 project_root=${0:A:h:h}
+if [[ ${SKIP_APP_LAUNCH_CHECKS:-0} != 0 ]]; then
+  print -u2 "Release builds require App launch checks."
+  exit 1
+fi
 version=${VERSION:?Set VERSION, for example: make release VERSION=1.1.0}
 channel=${CHANNEL:-stable}
 channel_arguments=()
