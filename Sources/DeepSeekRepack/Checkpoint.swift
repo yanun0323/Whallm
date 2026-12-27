@@ -1,8 +1,32 @@
 import Foundation
 
 protocol CheckpointSource: Sendable {
+  var downloadBatchSize: UInt64 { get }
+  var downloadConcurrency: Int { get }
   func data(path: String) async throws -> Data
   func data(path: String, range: Range<UInt64>) async throws -> Data
+  func data(path: String, range: Range<UInt64>,
+    onProgress: @escaping @Sendable (UInt64) -> Void) async throws -> Data
+}
+
+/// Sources that stage one complete shard so later range reads are local.
+protocol StagedCheckpointSource: CheckpointSource {
+  func stage(path: String, onProgress: @escaping @Sendable (UInt64) -> Void) async throws -> UInt64
+  func release(path: String) async
+  func releaseAll() async
+}
+
+extension CheckpointSource {
+  var downloadBatchSize: UInt64 { 8 * 1_024 * 1_024 }
+  var downloadConcurrency: Int { 8 }
+
+  func data(path: String, range: Range<UInt64>,
+    onProgress: @escaping @Sendable (UInt64) -> Void) async throws -> Data
+  {
+    let result = try await data(path: path, range: range)
+    onProgress(UInt64(result.count))
+    return result
+  }
 }
 
 struct HuggingFaceSource: CheckpointSource {
@@ -114,7 +138,8 @@ public struct DeepSeekV4Checkpoint: Sendable {
     self.source = source
   }
 
-  public func makeRepackPlan(includeDSpark: Bool = true) async throws -> RepackPlan {
+  public func makeRepackPlan(includeDSpark: Bool = true,
+    metadataProgress: (@Sendable (Int, Int) -> Void)? = nil) async throws -> RepackPlan {
     let configData = try await source.data(path: "config.json")
     let config: ModelConfig
     do {
@@ -130,7 +155,7 @@ public struct DeepSeekV4Checkpoint: Sendable {
 
     let indexData = try await source.data(path: "model.safetensors.index.json")
     let index = try CheckpointIndex.decode(indexData)
-    let tensors = try await readTensors(index: index)
+    let tensors = try await readTensors(index: index, progress: metadataProgress)
     return try RepackPlanner.makePlan(
       index: index,
       tensors: tensors,
@@ -211,14 +236,15 @@ public struct DeepSeekV4Checkpoint: Sendable {
 
   public func installDSpark(
     at output: URL,
-    progress: (@Sendable (RepackProgress) -> Void)? = nil
+    progress: (@Sendable (RepackProgress) -> Void)? = nil,
+    metadataProgress: (@Sendable (Int, Int) -> Void)? = nil
   ) async throws -> InstalledManifest {
     let manifest = try InstalledModel.loadManifest(at: output)
     try Self.validateDSparkInstallTarget(manifest)
     if manifest.dspark != nil {
       return try InstalledModel.verify(at: output)
     }
-    let plan = try await makeRepackPlan(includeDSpark: true)
+    let plan = try await makeRepackPlan(includeDSpark: true, metadataProgress: metadataProgress)
     let dsparkFiles = Set(
       plan.files.lazy.map(\.path).filter { $0.hasPrefix("dspark/") }
         + ["inference/config.json"]
@@ -227,7 +253,8 @@ public struct DeepSeekV4Checkpoint: Sendable {
       plan: plan,
       output: output,
       invalidFiles: dsparkFiles,
-      progress: progress
+      progress: progress,
+      installingDSpark: true
     )
   }
 
@@ -237,10 +264,13 @@ public struct DeepSeekV4Checkpoint: Sendable {
     }
   }
 
-  private func readTensors(index: CheckpointIndex) async throws -> [String: SafeTensor] {
+  private func readTensors(index: CheckpointIndex,
+    progress: (@Sendable (Int, Int) -> Void)? = nil) async throws -> [String: SafeTensor] {
     var headers: [String: (base: UInt64, header: SafeTensorsHeader)] = [:]
     // ponytail: Header reads are serial. Add bounded parallel reads only if inspect latency matters.
-    for shard in Set(index.weightMap.values).sorted() {
+    let shards = Set(index.weightMap.values).sorted()
+    progress?(0, shards.count)
+    for (position, shard) in shards.enumerated() {
       let prefix = try await source.data(path: shard, range: 0..<8)
       let headerLength = try littleEndianUInt64(prefix)
       guard headerLength > 1, headerLength <= 64 * 1_024 * 1_024 else {
@@ -248,6 +278,7 @@ public struct DeepSeekV4Checkpoint: Sendable {
       }
       let data = try await source.data(path: shard, range: 8..<(8 + headerLength))
       headers[shard] = (8 + headerLength, try SafeTensorsHeader.decode(data))
+      progress?(position + 1, shards.count)
     }
 
     var tensors: [String: SafeTensor] = [:]
