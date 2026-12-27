@@ -85,6 +85,8 @@ def _library():
         if path is None:
             raise RuntimeError("The native Qwen engine library is missing. Run Scripts/build-qwen-native.sh.")
         lib = ctypes.CDLL(str(path))
+        if not hasattr(lib, "wq_counters_get_v2"):
+            raise RuntimeError("Rebuild the native Qwen library with Scripts/build-qwen-native.sh for whole-layer I/O counters.")
         P, I32, F = ctypes.c_void_p, ctypes.c_int32, ctypes.POINTER(ctypes.c_float)
         tokens = ctypes.POINTER(ctypes.c_int32)
         signatures = {
@@ -97,7 +99,7 @@ def _library():
             "wq_has_mtp": (I32, [P]),
             "wq_tokens": (tokens, [P, ctypes.POINTER(I32)]),
             "wq_contract": (ctypes.c_char_p, [P]),
-            "wq_counters_get": (None, [P, ctypes.POINTER(_Counters)]),
+            "wq_counters_get_v2": (ctypes.c_uint64, [P, ctypes.POINTER(_Counters)]),
             "wq_reset": (ctypes.c_int, [P]),
             "wq_eval": (ctypes.c_int, [P, tokens, I32, I32, ctypes.POINTER(F)]),
             "wq_draft": (ctypes.c_int, [P, I32, ctypes.POINTER(F)]),
@@ -208,7 +210,7 @@ class NativeEngine:
 
     def counters(self) -> _Counters:
         counters = _Counters()
-        self._lib.wq_counters_get(self._handle, ctypes.byref(counters))
+        counters.streamed_bytes = self._lib.wq_counters_get_v2(self._handle, ctypes.byref(counters))
         return counters
 
     def reset(self) -> None:
@@ -419,16 +421,22 @@ def _logsumexp(values: np.ndarray) -> float:
 class NativeExpertCounters:
     """The engine's expert cache totals, in the shape ModelRuntime's expert cache reports."""
 
+    measures_expert_wait = False
+
     def __init__(self, engine: NativeEngine, blob_bytes: int):
         self._engine = engine
         self._blob = blob_bytes
 
     def metrics_snapshot(self) -> CacheMetrics:
         c = self._engine.counters()
-        # Experts streamed through a long prompt are read without entering the cache.
-        read = int(c.expert_misses) + int(getattr(c, "experts_streamed", 0))
+        # Qwen reports whole-file reads in bytes, DeepSeek reports streamed experts.
+        # Cache seeding copies from those buffers and incurs no additional I/O.
+        streamed = getattr(c, "streamed_bytes", None)
+        if streamed is None:
+            streamed = int(getattr(c, "experts_streamed", 0)) * self._blob
+        read = int(c.expert_misses) * self._blob + streamed
         return CacheMetrics(hits=int(c.expert_hits), misses=int(c.expert_misses),
-                            bytes_read=read * self._blob, read_seconds=float(c.read_seconds),
+                            bytes_read=read, read_seconds=float(c.read_seconds),
                             prefill_seeded_experts=int(c.experts_seeded))
 
     @property

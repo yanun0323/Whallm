@@ -54,19 +54,26 @@ def difference(after, before):
     return {key: value - before.get(key, 0) for key, value in after.items()}
 
 
-def make_report(config, before, first, after, metrics, initial_residents, final_residents):
+def make_report(config, before, first, after, metrics, initial_residents, final_residents,
+                *, measures_expert_wait=True):
+    def interval(end, start):
+        values = difference(end, start)
+        if values is not None and not measures_expert_wait:
+            values["wait_seconds"] = None
+        return values
+
     text, digest = config_evidence(config)
     return {
         "schema_version": 1,
         "runtime_config_json": text,
         "config_sha256": digest,
         "source_files_sha256": source_files_hash(),
-        "through_first_token": difference(first, before),
-        "after_first_token": difference(after, first),
-        "request_total": difference(after, before),
+        "through_first_token": interval(first, before),
+        "after_first_token": interval(after, first),
+        "request_total": interval(after, before),
         "initial_resident_experts": initial_residents,
         "final_resident_experts": final_residents,
         "process_disk_bytes_read": metrics.get("request_process_disk_bytes_read"),
         "decode_cache_eval_seconds": metrics.get("decode_cache_eval_seconds"),
-        "notes": "Main-model expert cache only; auxiliary draft caches and N-gram I/O are excluded. First yielded token boundary; pipelined work may cross it. bytes_read is logical expert payload, not physical SSD traffic. read_seconds may overlap compute; wait_seconds counts only consumer blocking in expert futures. Source hash identifies files observed by this server, not a signed build. Prompt cache is disabled; expert/OS caches are not flushed.",
+        "notes": "Main-model expert cache only; auxiliary draft caches and N-gram I/O are excluded. First yielded token boundary; pipelined work may cross it. bytes_read is logical expert payload, not physical SSD traffic. read_seconds may overlap compute; wait_seconds counts only consumer blocking in expert futures and is null on native engines. Source hash identifies files observed by this server, not a signed build. Prompt cache is disabled; expert/OS caches are not flushed.",
     }

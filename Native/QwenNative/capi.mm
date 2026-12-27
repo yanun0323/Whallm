@@ -82,6 +82,10 @@ const int32_t* wq_tokens(const wq_engine* e, int32_t* count) {
 }
 
 void wq_counters_get(const wq_engine* e, wq_counters* out) {
+  wq_counters_get_v2(e, out);
+}
+
+uint64_t wq_counters_get_v2(const wq_engine* e, wq_counters* out) {
   wq::Counters c = e->engine->counters();
   out->expert_hits = c.expert_hits;
   out->expert_misses = c.expert_misses;
@@ -92,6 +96,7 @@ void wq_counters_get(const wq_engine* e, wq_counters* out) {
   out->slots = c.slots;
   out->resident = c.resident;
   out->tensor_ops = c.tensor_ops ? 1 : 0;
+  return c.streamed_bytes;
 }
 
 int wq_reset(wq_engine* e) { return guarded(e, [&] { e->engine->reset(); }); }

@@ -58,10 +58,10 @@ struct ThroughputResult: Codable, Identifiable, Sendable {
     guard compare else { return cells }
     let counters = diagnostics?.requestTotal
     func counter(_ key: String) -> String {
-      counters?[key].map { String(format: "%.0f", locale: Locale(identifier: "en_US_POSIX"), $0) } ?? "—"
+      ThroughputDiagnostics.value(counters, for: key).map { String(format: "%.0f", locale: Locale(identifier: "en_US_POSIX"), $0) } ?? "—"
     }
     func measure(_ key: String, scale: Double = 1) -> String {
-      counters?[key].map { String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), $0 / scale) } ?? "—"
+      ThroughputDiagnostics.value(counters, for: key).map { String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), $0 / scale) } ?? "—"
     }
     return [trial == .first ? "First" : trial == .repeatRun ? "Repeat" : "Single"] + cells
       + ["\(counter("hits")) / \(counter("misses"))",

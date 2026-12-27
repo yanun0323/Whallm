@@ -339,5 +339,45 @@ class RealEngineTest(unittest.TestCase):
         self.assertEqual(self.runtime.metrics.snapshot()["prompt_cache_reused_tokens"], len(prompt) - 1)
 
 
+class NativeExpertIOTests(unittest.TestCase):
+    def test_whole_layer_reads_are_additive_and_seeding_is_free(self):
+        from deepseek_v4_ssd.throughput_diagnostics import cache_counters, make_report
+
+        engine = native_qwen.NativeEngine.__new__(native_qwen.NativeEngine)
+        engine._lib = mock.Mock()
+        engine._handle = None
+        blob = 2_611_200
+        full_pass = 48 * 512 * blob
+
+        def counters(handle, output):
+            output._obj.expert_misses = 3
+            output._obj.experts_seeded = 100
+            return full_pass
+
+        engine._lib.wq_counters_get_v2.side_effect = counters
+        cache = native_qwen.NativeExpertCounters(engine, blob)
+        snapshot = cache_counters(cache)
+        self.assertEqual(snapshot["bytes_read"], full_pass + 3 * blob)
+        self.assertEqual(snapshot["misses"], 3)
+        self.assertEqual(snapshot["prefill_seeded_experts"], 100)
+        before = dict(snapshot, bytes_read=3 * blob)
+        report = make_report(RuntimeConfig(), before, snapshot, snapshot, {}, 0, 100,
+                             measures_expert_wait=cache.measures_expert_wait)
+        self.assertEqual(report["request_total"]["bytes_read"], full_pass)
+        self.assertEqual(report["after_first_token"]["bytes_read"], 0)
+        for key in ("through_first_token", "after_first_token", "request_total"):
+            self.assertIsNone(report[key]["wait_seconds"])
+        measured = make_report(RuntimeConfig(), before, snapshot, snapshot, {}, 0, 100)
+        self.assertEqual(measured["request_total"]["wait_seconds"], 0.0)
+
+    def test_deepseek_streamed_experts_still_count_once(self):
+        engine = mock.Mock()
+        engine.counters.return_value = SimpleNamespace(
+            expert_hits=7, expert_misses=2, experts_streamed=5, experts_seeded=4, read_seconds=0.5)
+        cache = native_qwen.NativeExpertCounters(engine, 123)
+        self.assertEqual(cache.metrics_snapshot().bytes_read, 7 * 123)
+        self.assertFalse(cache.measures_expert_wait)
+
+
 if __name__ == "__main__":
     unittest.main()
