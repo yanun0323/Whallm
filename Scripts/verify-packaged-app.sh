@@ -10,6 +10,15 @@ expected_sdk_version=${EXPECTED_SDK_VERSION:-}
 # Static-only mode for environments that prohibit launching the App.
 # The local packaging workflow is incomplete until launch checks also pass.
 skip_app_launch_checks=${SKIP_APP_LAUNCH_CHECKS:-0}
+if [[ $skip_app_launch_checks != 0 && $skip_app_launch_checks != 1 ]]; then
+  print -u2 "SKIP_APP_LAUNCH_CHECKS must be 0 or 1."
+  exit 1
+fi
+if [[ $skip_app_launch_checks == 1 &&
+      ( $expected_local_build != 1 || $require_notarization == 1 ) ]]; then
+  print -u2 "Skipping App launch checks is only allowed for non-notarized local builds."
+  exit 1
+fi
 verification_root=$(mktemp -d)
 trap 'rm -rf "$verification_root"' EXIT
 

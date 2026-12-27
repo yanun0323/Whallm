@@ -791,11 +791,17 @@ private struct ServerView: View {
           }
           .disabled(server.isActive || modelLibrary.isBusy)
           if selectedModel.modelKind.descriptor.supports("dspark"), !selectedModel.hasDSpark {
-            Button(dsparkInstallLabel(for: selectedModel.modelKind)) {
-              modelLibrary.startDSparkInstallation(selectedModel)
+            let kind = selectedModel.modelKind
+            let retry = modelLibrary.canRetryDSparkSize(for: kind)
+            Button(dsparkInstallLabel(for: kind)) {
+              if retry {
+                Task { await modelLibrary.refreshDSparkSize(for: kind) }
+              } else {
+                modelLibrary.startDSparkInstallation(selectedModel)
+              }
             }
             .disabled(server.isActive || modelLibrary.isBusy
-              || modelLibrary.plannedDSparkBytes(for: selectedModel.modelKind) == nil)
+              || (!retry && modelLibrary.plannedDSparkBytes(for: kind) == nil))
             .task(id: selectedModel.modelKind) {
               await modelLibrary.refreshDSparkSize(for: selectedModel.modelKind)
             }
@@ -1471,7 +1477,7 @@ private struct ServerView: View {
     guard let bytes = modelLibrary.plannedDSparkBytes(for: modelKind) else {
       return modelLibrary.dsparkPlanErrors[modelKind.rawValue] == nil
         ? L10n.string("Checking DSpark size...")
-        : L10n.string("DSpark size unavailable")
+        : L10n.string("Retry DSpark size check")
     }
     let gib = (Double(bytes) / 1_073_741_824).formatted(.number.precision(.fractionLength(2)))
     return L10n.string("Install DSpark (%@ GiB)", gib)

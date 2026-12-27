@@ -488,7 +488,18 @@ final class ModelLibrary: ObservableObject {
     dsparkBytesByModel[modelKind.rawValue]
   }
 
-  func refreshDSparkSize(for modelKind: ModelKind) async {
+  func canRetryDSparkSize(for modelKind: ModelKind) -> Bool {
+    dsparkPlanErrors[modelKind.rawValue] != nil && !planningDSparkModelKinds.contains(modelKind.rawValue)
+  }
+
+  func refreshDSparkSize(for modelKind: ModelKind,
+    fetch: (ModelKind) async throws -> UInt64 = { kind in
+      if kind.isDeepSeekV41 {
+        return try await DeepSeekV41Checkpoint(kind: kind).dsparkInstalledBytes()
+      }
+      return try await DeepSeekV4Checkpoint().dsparkInstalledBytes()
+    }
+  ) async {
     let key = modelKind.rawValue
     guard modelKind.descriptor.supports("dspark"), dsparkBytesByModel[key] == nil,
       !planningDSparkModelKinds.contains(key)
@@ -496,12 +507,7 @@ final class ModelLibrary: ObservableObject {
     planningDSparkModelKinds.insert(key)
     dsparkPlanErrors.removeValue(forKey: key)
     do {
-      let bytes: UInt64
-      if modelKind.isDeepSeekV41 {
-        bytes = try await DeepSeekV41Checkpoint(kind: modelKind).dsparkInstalledBytes()
-      } else {
-        bytes = try await DeepSeekV4Checkpoint().dsparkInstalledBytes()
-      }
+      let bytes = try await fetch(modelKind)
       dsparkBytesByModel[key] = bytes
     } catch is CancellationError {
       // A model selection change cancels this metadata request.

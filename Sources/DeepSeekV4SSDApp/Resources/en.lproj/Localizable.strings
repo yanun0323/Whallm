@@ -301,7 +301,7 @@
 "DSpark could not be removed. %@" = "DSpark could not be removed. %@";
 "Install DSpark (%@ GiB)" = "Install DSpark (%@ GiB)";
 "Checking DSpark size..." = "Checking DSpark size...";
-"DSpark size unavailable" = "DSpark size unavailable";
+"Retry DSpark size check" = "Retry DSpark size check";
 "Active Now" = "Active Now";
 "Average Speed" = "Average Speed";
 "Page" = "Page";

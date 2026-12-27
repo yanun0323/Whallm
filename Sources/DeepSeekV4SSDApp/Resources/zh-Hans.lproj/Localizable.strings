@@ -301,7 +301,7 @@
 "DSpark could not be removed. %@" = "无法移除 DSpark。%@";
 "Install DSpark (%@ GiB)" = "安装 DSpark（%@ GiB）";
 "Checking DSpark size..." = "正在检查 DSpark 大小…";
-"DSpark size unavailable" = "无法获取 DSpark 大小";
+"Retry DSpark size check" = "重新检查 DSpark 大小";
 "Active Now" = "当前状态";
 "Average Speed" = "平均速度";
 "Page" = "页面";
