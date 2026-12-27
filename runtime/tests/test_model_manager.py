@@ -281,6 +281,41 @@ class ModelCatalogTests(unittest.TestCase):
 
 
 class ModelManagerTests(unittest.TestCase):
+    def test_native_dspark_status_uses_loaded_engine_before_generation(self):
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                fake = FakeRuntime("deepseek-v4.1-flash", [])
+                fake.installed.has_dspark = True
+                fake.engine = SimpleNamespace(has_dspark=enabled)
+                # Deliberately disagree with configuration and empty metrics.
+                fake.config = RuntimeConfig(dspark_enabled=not enabled)
+                manager = ModelManager(
+                    [spec("deepseek-v4.1")], runtime_loader=lambda _: fake,
+                    clear_cache=lambda: None,
+                )
+                manager.load("deepseek-v4.1-flash")
+                status = manager.status_snapshot()
+                self.assertTrue(status["runtime"]["dspark_available"])
+                self.assertEqual(status["runtime"]["dspark_enabled"], enabled)
+                manager.close()
+
+    def test_wrapped_dspark_status_uses_loaded_model(self):
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                fake = FakeRuntime("deepseek-v4-flash-0731", [])
+                fake.installed.has_dspark = True
+                fake.model = SimpleNamespace(dspark=object() if enabled else None)
+                fake.config = RuntimeConfig(dspark_enabled=not enabled)
+                manager = ModelManager(
+                    [spec("deepseek-v4")], runtime_loader=lambda _: fake,
+                    clear_cache=lambda: None,
+                )
+                manager.load("deepseek-v4-flash-0731")
+                status = manager.status_snapshot()
+                self.assertTrue(status["runtime"]["dspark_available"])
+                self.assertEqual(status["runtime"]["dspark_enabled"], enabled)
+                manager.close()
+
     def test_listing_and_status_do_not_load_a_runtime(self):
         loads = []
         manager = ModelManager(
