@@ -23,12 +23,67 @@ struct Repacker {
     let fileManager = FileManager.default
     let output = output.standardizedFileURL
     let partial = output.appendingPathExtension("partial")
-    let receiptURL = partial.appendingPathComponent("repack-receipt.json")
     guard !fileManager.fileExists(atPath: output.path) else {
       throw RepackError.destinationExists(output.path)
     }
 
-    let parent = output.deletingLastPathComponent()
+    var installedFiles = try await stageTensors(plan: plan, partial: partial, progress: progress)
+    var companions = requestedCompanions ?? {
+      ModelPackages.companions(for: plan.modelKind ?? .deepSeekV4)
+    }()
+    if plan.modelKind == .deepSeekV41 && plan.dspark != nil {
+      companions.append(CompanionFile(source: "inference/config.json", destination: "inference/config.json"))
+    }
+    for companion in companions {
+      let data = try await read(path: companion.source)
+      let url = try safeFileURL(root: partial, path: companion.destination)
+      try fileManager.createDirectory(
+        at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try data.write(to: url, options: .atomic)
+      installedFiles.append(
+        InstalledFile(
+          path: companion.destination,
+          size: UInt64(data.count),
+          sha256: sha256(data)
+        ))
+    }
+    let manifest = InstalledManifest(
+      formatVersion: plan.formatVersion,
+      modelID: plan.modelID,
+      revision: plan.revision,
+      layerCount: plan.layerCount,
+      expertCount: plan.expertCount,
+      selectedExpertCount: plan.selectedExpertCount,
+      expertBlobSize: plan.expertBlobSize,
+      files: installedFiles,
+      commonTensors: plan.commonTensors,
+      expertRegions: plan.expertRegions,
+      dspark: plan.dspark,
+      mtp: nil,
+      modelKind: plan.modelKind,
+      maximumContext: plan.maximumContext,
+      expertQuantization: plan.expertQuantization,
+      ngram: plan.ngram,
+      engram: plan.engram
+    )
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+    try encoder.encode(manifest).write(
+      to: partial.appendingPathComponent("manifest.json"),
+      options: .atomic
+    )
+    try fileManager.removeItem(at: partial.appendingPathComponent("repack-receipt.json"))
+    try fileManager.moveItem(at: partial, to: output)
+    return manifest
+  }
+
+  /// Keep the receipt with the staged tensors until the caller commits the installation.
+  func stageTensors(
+    plan: RepackPlan, partial: URL, progress: RepackProgressHandler?, verifyCopies: Bool = false
+  ) async throws -> [InstalledFile] {
+    let fileManager = FileManager.default
+    let receiptURL = partial.appendingPathComponent("repack-receipt.json")
+    let parent = partial.deletingLastPathComponent()
     try fileManager.createDirectory(at: parent, withIntermediateDirectories: true)
     if !fileManager.fileExists(atPath: partial.path),
       let available = try parent.resourceValues(
@@ -88,6 +143,7 @@ struct Repacker {
           group.addTask { DownloadedChunk(work: work, data: try await read(work)) }
         }
         while let downloaded = try await group.next() {
+          try Task.checkCancellation()
           let work = downloaded.work
           let written = try write(
             data: downloaded.data,
@@ -106,6 +162,7 @@ struct Repacker {
               downloadedBytes: downloadedBytes,
               totalBytes: plan.checkpointTensorBytes
             ))
+          try Task.checkCancellation()
           if pendingReceiptCount == receiptBatchSize, let receipt {
             try persist(
               receipt: receipt,
@@ -199,10 +256,23 @@ struct Repacker {
           receiptURL: receiptURL
         )
       }
+      if verifyCopies {
+        // Resumed ranges were checked above. Compare only freshly written
+        // ranges with the digests calculated from the downloaded payload.
+        for work in pending {
+          try Task.checkCancellation()
+          let digest = try autoreleasepool {
+            try destinationDigest(span: work.span, range: work.range, handles: handles)
+          }
+          guard digest == receipt?.completed[work.id] else {
+            throw RepackError.invalidPlan("staged bytes failed verification for \(work.id)")
+          }
+        }
+      }
       for handle in handles.values { try handle.close() }
       handles.removeAll()
 
-      var installedFiles = try plan.files.map { file -> InstalledFile in
+      return try plan.files.map { file -> InstalledFile in
         let url = try safeFileURL(root: partial, path: file.path)
         let size = try fileSize(url)
         guard size == file.size else {
@@ -210,53 +280,6 @@ struct Repacker {
         }
         return InstalledFile(path: file.path, size: size, sha256: try sha256(url))
       }
-      var companions = requestedCompanions ?? {
-        ModelPackages.companions(for: plan.modelKind ?? .deepSeekV4)
-      }()
-      if plan.modelKind == .deepSeekV41 && plan.dspark != nil {
-        companions.append(CompanionFile(source: "inference/config.json", destination: "inference/config.json"))
-      }
-      for companion in companions {
-        let data = try await read(path: companion.source)
-        let url = try safeFileURL(root: partial, path: companion.destination)
-        try fileManager.createDirectory(
-          at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: url, options: .atomic)
-        installedFiles.append(
-          InstalledFile(
-            path: companion.destination,
-            size: UInt64(data.count),
-            sha256: sha256(data)
-          ))
-      }
-      let manifest = InstalledManifest(
-        formatVersion: plan.formatVersion,
-        modelID: plan.modelID,
-        revision: plan.revision,
-        layerCount: plan.layerCount,
-        expertCount: plan.expertCount,
-        selectedExpertCount: plan.selectedExpertCount,
-        expertBlobSize: plan.expertBlobSize,
-        files: installedFiles,
-        commonTensors: plan.commonTensors,
-        expertRegions: plan.expertRegions,
-        dspark: plan.dspark,
-        mtp: nil,
-        modelKind: plan.modelKind,
-        maximumContext: plan.maximumContext,
-        expertQuantization: plan.expertQuantization,
-        ngram: plan.ngram,
-        engram: plan.engram
-      )
-      let encoder = JSONEncoder()
-      encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-      try encoder.encode(manifest).write(
-        to: partial.appendingPathComponent("manifest.json"),
-        options: .atomic
-      )
-      try fileManager.removeItem(at: receiptURL)
-      try fileManager.moveItem(at: partial, to: output)
-      return manifest
     } catch {
       if let receipt {
         try? persist(
@@ -386,6 +409,20 @@ struct Repacker {
     var completed: [String: String]
   }
 
+  func validateReceipt(at url: URL, plan: RepackPlan) throws {
+    _ = try loadReceipt(at: url, plan: plan, digest: planDigest(plan))
+  }
+
+  private func loadReceipt(at url: URL, plan: RepackPlan, digest: String) throws -> RepackReceipt {
+    let receipt = try JSONDecoder().decode(RepackReceipt.self, from: Data(contentsOf: url))
+    guard receipt.formatVersion == 1, receipt.modelID == plan.modelID,
+      receipt.revision == plan.revision, receipt.planDigest == digest
+    else {
+      throw RepackError.invalidPlan("partial install receipt does not match the repack plan")
+    }
+    return receipt
+  }
+
   private func prepare(
     plan: RepackPlan,
     partial: URL,
@@ -397,7 +434,7 @@ struct Repacker {
     if exists {
       let receipt =
         if fileManager.fileExists(atPath: receiptURL.path) {
-          try JSONDecoder().decode(RepackReceipt.self, from: Data(contentsOf: receiptURL))
+          try loadReceipt(at: receiptURL, plan: plan, digest: digest)
         } else {
           RepackReceipt(
             formatVersion: 1,
@@ -407,13 +444,6 @@ struct Repacker {
             completed: [:]
           )
         }
-      guard receipt.formatVersion == 1,
-        receipt.modelID == plan.modelID,
-        receipt.revision == plan.revision,
-        receipt.planDigest == digest
-      else {
-        throw RepackError.invalidPlan("partial install receipt does not match the repack plan")
-      }
       var handles: [String: FileHandle] = [:]
       for file in plan.files {
         let url = try safeFileURL(root: partial, path: file.path)
@@ -891,27 +921,7 @@ public enum InstalledModel {
     let root = root.standardizedFileURL
     let current = try loadManifest(at: root)
     guard current.dspark != nil else { return current }
-    let files = current.files.filter {
-      !$0.path.hasPrefix("dspark/") && $0.path != "inference/config.json"
-    }
-    let manifest = InstalledManifest(
-      formatVersion: current.formatVersion,
-      modelID: current.modelID,
-      revision: current.revision,
-      layerCount: current.layerCount,
-      expertCount: current.expertCount,
-      selectedExpertCount: current.selectedExpertCount,
-      expertBlobSize: current.expertBlobSize,
-      files: files,
-      commonTensors: current.commonTensors,
-      expertRegions: current.expertRegions,
-      mtp: current.mtp,
-      modelKind: current.modelKind,
-      maximumContext: current.maximumContext,
-      expertQuantization: current.expertQuantization,
-      ngram: current.ngram,
-      engram: current.engram
-    )
+    let manifest = current.withDSpark(nil, files: [])
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
     try encoder.encode(manifest).write(

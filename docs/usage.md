@@ -46,6 +46,12 @@ Both Qwen models use Whallm's own engine, written in C++ and Metal (the **Native
 - Qwen does not accept video, audio or documents.
 - On M2 Max, short text, Chat, Responses, streaming and images worked with both models. The text can differ from the old MLX engine. These checks do not prove quality or speed across all uses.
 
+## Installing DSpark on DeepSeek V4 and V4.1
+
+**Install DSpark** checks the installed model's file sizes, then downloads and verifies the drafter. Whallm keeps the main weights in place and preserves their original checksums. If you stop the installation, select **Install DSpark** again to resume.
+
+Use **Verify Complete Model** to check every file against its saved checksum. Use **Verify and Repair** if files need replacing.
+
 ## DeepSeek V4.1
 
 DeepSeek V4.1 also runs on its own Native engine instead of MLX. Your download, model name, API ID and Alias stay the same. Prompt caches saved by the old MLX engine are not reused.

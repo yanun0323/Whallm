@@ -204,20 +204,12 @@ public struct DeepSeekV4Checkpoint: Sendable {
   ) async throws -> InstalledManifest {
     let manifest = try InstalledModel.loadManifest(at: output)
     try Self.validateDSparkInstallTarget(manifest)
-    if manifest.dspark != nil {
-      return try InstalledModel.verify(at: output)
+    return try await DSparkInstaller(source: source).install(
+      at: output, manifest: manifest, progress: progress,
+      validateConfig: ModelContract.validate
+    ) { index in
+      try await RepackPlanner.makeDSparkLayout(tensors: readTensors(index: index))
     }
-    let plan = try await makeRepackPlan(includeDSpark: true)
-    let dsparkFiles = Set(
-      plan.files.lazy.map(\.path).filter { $0.hasPrefix("dspark/") }
-        + ["inference/config.json"]
-    )
-    return try await Repacker(source: source).repair(
-      plan: plan,
-      output: output,
-      invalidFiles: dsparkFiles,
-      progress: progress
-    )
   }
 
   static func validateDSparkInstallTarget(_ manifest: InstalledManifest) throws {

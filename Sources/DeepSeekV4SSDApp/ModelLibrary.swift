@@ -962,16 +962,18 @@ final class ModelLibrary: ObservableObject {
       } else {
         _ = try await DeepSeekV4Checkpoint().installDSpark(at: url, progress: progress)
       }
-      try Task.checkCancellation()
-      let verification = try await audit(url)
-      verificationModelPath = url.path
-      verificationIssues = verification.issues
-      if !verification.issues.isEmpty { logServer?.recordEvent(.error, "Verification found \(verification.issues.count) invalid files", requestID: eventID) }
+      // A previous successful full audit covered a different manifest.
+      // Keep known problems visible until the user verifies or repairs them.
+      if verificationModelPath == url.path, verificationIssues?.isEmpty == true {
+        verificationModelPath = nil
+        verificationIssues = nil
+      }
       await scan()
-      message =
-        verification.isValid
-        ? L10n.string("DSpark is installed and ready.")
-        : L10n.string("DSpark installation did not pass verification.")
+      if verificationModelPath == url.path, let issues = verificationIssues, !issues.isEmpty {
+        message = L10n.string("%lld model files need repair.", Int64(issues.count))
+      } else {
+        message = L10n.string("DSpark is installed and ready.")
+      }
       logServer?.recordEvent(.info, "DSpark installation completed", requestID: eventID)
     } catch is CancellationError {
       logServer?.recordEvent(.info, "DSpark installation cancelled; cleanup complete", requestID: eventID)
