@@ -2,6 +2,7 @@
 #import <Metal/Metal.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -986,6 +987,7 @@ class EngineImpl : public Engine {
     c.expert_hits = arena_->hits;
     c.expert_misses = arena_->misses;
     c.experts_seeded = arena_->seeded;
+    c.streamed_bytes = streamed_bytes_.load(std::memory_order_relaxed);
     c.read_seconds = arena_->read_seconds;
     c.gpu_seconds = gpu_.gpu_seconds;
     c.gpu_bytes = gpu_.allocated_bytes;
@@ -2264,10 +2266,14 @@ class EngineImpl : public Engine {
     const File* source = &arena_->file(file);
     int threads = options_.read_threads;
     bool* failed = &layer_read_failed_;
+    auto* streamed = &streamed_bytes_;
     layer_started_ = true;
     dispatch_group_async(layer_read_, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-      try { source->read_parallel(destination, (size_t)EXPERTS * BLOB, 0, threads); }
-      catch (...) { *failed = true; }
+      try {
+        constexpr size_t bytes = (size_t)EXPERTS * BLOB;
+        source->read_parallel(destination, bytes, 0, threads);
+        streamed->fetch_add(bytes, std::memory_order_relaxed);
+      } catch (...) { *failed = true; }
     });
   }
 
@@ -2290,6 +2296,7 @@ class EngineImpl : public Engine {
   Mat lm_head_;
   Buf logits_, ple_conv_[2], ple_log_, layer_blobs_, layer_buffers_[2];
   int ple_current_ = 0;
+  std::atomic<uint64_t> streamed_bytes_{0};
   dispatch_group_t layer_read_ = nil;
   bool layer_read_failed_ = false, layer_started_ = false;
   int layer_slot_ = 0;

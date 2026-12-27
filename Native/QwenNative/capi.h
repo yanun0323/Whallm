@@ -50,6 +50,8 @@ WQ_EXPORT int32_t wq_has_mtp(const wq_engine* engine);
 WQ_EXPORT const int32_t* wq_tokens(const wq_engine* engine, int32_t* count);
 WQ_EXPORT const char* wq_contract(const wq_engine* engine);
 WQ_EXPORT void wq_counters_get(const wq_engine* engine, wq_counters* out);
+/* Keep the original struct size for older clients. Return whole-layer bytes separately. */
+WQ_EXPORT uint64_t wq_counters_get_v2(const wq_engine* engine, wq_counters* out);
 
 WQ_EXPORT int wq_reset(wq_engine* engine);
 /* logits: [logit_rows, vocab], valid until the next call that returns logits. */

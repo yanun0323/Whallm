@@ -6,14 +6,20 @@ struct ThroughputDiagnostics: Codable, Sendable {
   let runtimeConfigJson: String
   let configSha256: String
   let sourceFilesSha256: String
-  let throughFirstToken: [String: Double]?
-  let afterFirstToken: [String: Double]?
-  let requestTotal: [String: Double]?
+  let throughFirstToken: [String: Double?]?
+  let afterFirstToken: [String: Double?]?
+  let requestTotal: [String: Double?]?
   let initialResidentExperts: Int?
   let finalResidentExperts: Int?
   let processDiskBytesRead: Double?
   let decodeCacheEvalSeconds: Double?
   let notes: String
+
+  // Keep explicit null values so exported diagnostics distinguish unavailable
+  // measurements from measured zeros and preserve the server's JSON contract.
+  static func value(_ counters: [String: Double?]?, for key: String) -> Double? {
+    counters?[key] ?? nil
+  }
 }
 
 struct ThroughputDiagnosticsView: View {
@@ -21,8 +27,8 @@ struct ThroughputDiagnosticsView: View {
   let language: AppLanguage
 
   private func text(_ key: String) -> String { L10n.string(key, language: language) }
-  private func value(_ counters: [String: Double]?, _ key: String, scale: Double = 1) -> String {
-    guard let number = counters?[key] else { return "—" }
+  private func value(_ counters: [String: Double?]?, _ key: String, scale: Double = 1) -> String {
+    guard let number = ThroughputDiagnostics.value(counters, for: key) else { return "—" }
     if key == "wait_seconds" { return ThroughputResult.duration(milliseconds: number * 1000) }
     return String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), number / scale)
   }

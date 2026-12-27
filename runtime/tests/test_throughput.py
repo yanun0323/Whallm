@@ -102,6 +102,17 @@ class ThroughputTests(unittest.TestCase):
                          hashlib.sha256(diagnostics["runtime_config_json"].encode()).hexdigest())
         self.assertIs(self.runtime.config, self.original_config)
 
+    def test_native_wait_is_unavailable_in_all_trial_intervals(self):
+        from deepseek_v4_ssd.native_qwen import NativeExpertCounters
+        counters = SimpleNamespace(expert_hits=0, expert_misses=2, experts_seeded=0,
+                                   streamed_bytes=0, read_seconds=0.0, resident=0)
+        self.runtime.expert_cache = NativeExpertCounters(SimpleNamespace(counters=lambda: counters), 123)
+        result = run_trial(self.runtime, GenerationOptions(max_tokens=128), 1024, iter, lambda _: None)
+        for phase in ("through_first_token", "after_first_token", "request_total"):
+            interval = result["diagnostics"][phase]
+            self.assertIsNone(interval["wait_seconds"])
+            self.assertEqual(interval["bytes_read"], 0)
+
     def test_evidence_failure_always_preserves_original_configuration(self):
         for target in ("source_files_hash", "make_report"):
             with patch("deepseek_v4_ssd.throughput." + target, side_effect=OSError("evidence failed")):

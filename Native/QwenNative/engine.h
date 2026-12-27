@@ -37,6 +37,7 @@ struct Cancelled : std::runtime_error {
 struct Counters {
   long expert_hits = 0, expert_misses = 0, experts_seeded = 0;
   double read_seconds = 0, gpu_seconds = 0;
+  uint64_t streamed_bytes = 0;  // successful full-file reads, excluding in-memory seeding
   size_t gpu_bytes = 0;  // Metal memory the engine holds now
   int slots = 0;         // expert cache size in use
   int resident = 0;      // slots holding an expert

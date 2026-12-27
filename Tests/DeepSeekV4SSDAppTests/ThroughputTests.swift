@@ -8,6 +8,7 @@ final class ThroughputTests: XCTestCase {
   func testGenerationLengthIncludes512AndPreservesDefault() {
     XCTAssertEqual(ThroughputSession.generationLengths, [128, 512, 1024, 4096])
     let session = ThroughputSession()
+    XCTAssertFalse(session.compareCacheReuse)
     XCTAssertEqual(session.generationLength, 128)
     session.generationLength = 512
     XCTAssertEqual(session.generationLength, 512)
@@ -42,6 +43,49 @@ final class ThroughputTests: XCTestCase {
     XCTAssertEqual(events, ["run 1024", "run 4096", "unload"])
     XCTAssertEqual(session.results.map(\.contextTokens), [1024, 4096])
     XCTAssertEqual(session.phase, "Benchmark complete")
+  }
+
+  @MainActor
+  func testCacheComparisonRunsAdjacentPairsBeforeUnloadingAndExportsCounters() async throws {
+    let session = ThroughputSession()
+    session.model = "test-model"
+    session.contextLengths = [4096, 1024]
+    session.compareCacheReuse = true
+    var calls: [Int] = []
+    let finished = expectation(description: "unloaded after both pairs")
+    session.start(prepare: {}, run: { length, _ in
+      calls.append(length)
+      var result = try Self.result(length)
+      result.diagnostics = ThroughputDiagnostics(
+        schemaVersion: 1, runtimeConfigJson: "{}", configSha256: "config",
+        sourceFilesSha256: "source", throughFirstToken: nil, afterFirstToken: nil,
+        requestTotal: ["hits": Double(calls.count), "misses": 2,
+                       "bytes_read": 1_073_741_824, "wait_seconds": 0.25],
+        initialResidentExperts: calls.count - 1, finalResidentExperts: calls.count,
+        processDiskBytesRead: nil, decodeCacheEvalSeconds: nil, notes: "synthetic")
+      return result
+    }, unload: {
+      XCTAssertEqual(calls, [1024, 1024, 4096, 4096])
+      finished.fulfill()
+    })
+    await fulfillment(of: [finished], timeout: 2)
+    await Self.waitForFinish(session)
+    XCTAssertEqual(session.results.map(\.trial), [.first, .repeatRun, .first, .repeatRun])
+    XCTAssertEqual(Set(session.results.map(\.id)).count, 4)
+    XCTAssertEqual(session.results.map { ThroughputDiagnostics.value($0.diagnostics?.requestTotal, for: "hits") }, [1, 2, 3, 4])
+    let text = try ThroughputOutputFormat.plainText.render(session.results)
+    XCTAssertTrue(text.contains("Cache hits / misses"))
+    XCTAssertTrue(text.contains("Residents (start / end)"))
+    XCTAssertTrue(text.contains("0 / 1"))
+    XCTAssertTrue(text.contains("First"))
+    XCTAssertTrue(text.contains("Repeat"))
+    XCTAssertTrue(try ThroughputOutputFormat.markdown.render(session.results).contains("| Repeat |"))
+    let json = try ThroughputOutputFormat.json.render(session.results)
+    XCTAssertTrue(json.contains("\"trial\" : \"repeat\""))
+    let decoder = JSONDecoder()
+    decoder.keyDecodingStrategy = .convertFromSnakeCase
+    let restored = try decoder.decode([ThroughputResult].self, from: Data(json.utf8))
+    XCTAssertEqual(restored.map(\.trial), session.results.map(\.trial))
   }
 
   @MainActor
@@ -122,15 +166,49 @@ final class ThroughputTests: XCTestCase {
     let decoder = JSONDecoder()
     decoder.keyDecodingStrategy = .convertFromSnakeCase
     let evidence = try decoder.decode(ThroughputDiagnostics.self, from: Data(json.utf8))
-    XCTAssertEqual(evidence.throughFirstToken?["bytes_read"], 200)
-    XCTAssertEqual(evidence.afterFirstToken?["prefill_seed_hits"], 2)
+    XCTAssertEqual(ThroughputDiagnostics.value(evidence.throughFirstToken, for: "bytes_read"), 200)
+    XCTAssertEqual(ThroughputDiagnostics.value(evidence.afterFirstToken, for: "prefill_seed_hits"), 2)
     XCTAssertNil(evidence.processDiskBytesRead)
     old.diagnostics = evidence
     let exported = try ThroughputOutputFormat.json.render([old])
     let restored = try decoder.decode([ThroughputResult].self, from: Data(exported.utf8))
     XCTAssertEqual(restored.first?.diagnostics?.runtimeConfigJson, evidence.runtimeConfigJson)
-    XCTAssertEqual(restored.first?.diagnostics?.throughFirstToken?["wait_seconds"], 0.5)
+    XCTAssertEqual(ThroughputDiagnostics.value(restored.first?.diagnostics?.throughFirstToken, for: "wait_seconds"), 0.5)
     XCTAssertEqual(restored.first?.generationTokens, old.generationTokens)
+  }
+
+  func testUnavailableExpertWaitRoundTripsAndDisplaysSeparatelyFromZero() throws {
+    let unavailableJSON = #"{"schema_version":1,"runtime_config_json":"{}","config_sha256":"config","source_files_sha256":"source","through_first_token":{"wait_seconds":null},"after_first_token":{"wait_seconds":null},"request_total":{"bytes_read":1024,"wait_seconds":null},"notes":"synthetic"}"#
+    let decoder = JSONDecoder()
+    decoder.keyDecodingStrategy = .convertFromSnakeCase
+    let unavailable = try decoder.decode(ThroughputDiagnostics.self, from: Data(unavailableJSON.utf8))
+    XCTAssertNil(ThroughputDiagnostics.value(unavailable.requestTotal, for: "wait_seconds"))
+    var first = try Self.result(1024)
+    first.trial = .first
+    first.diagnostics = unavailable
+
+    let zeroJSON = unavailableJSON.replacingOccurrences(of: "null", with: "0.0")
+    let zero = try decoder.decode(ThroughputDiagnostics.self, from: Data(zeroJSON.utf8))
+    var repeatRun = try Self.result(1024)
+    repeatRun.trial = .repeatRun
+    repeatRun.diagnostics = zero
+    XCTAssertEqual(first.cells(compare: true).last, "—")
+    XCTAssertEqual(repeatRun.cells(compare: true).last, "0.000")
+    for format in [ThroughputOutputFormat.plainText, .markdown] {
+      let rendered = try format.render([first, repeatRun])
+      XCTAssertTrue(rendered.contains("—"))
+      XCTAssertTrue(rendered.contains("0.000"))
+    }
+    let exported = try ThroughputOutputFormat.json.render([first, repeatRun])
+    let objects = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(exported.utf8)) as? [[String: Any]])
+    let firstDiagnostics = try XCTUnwrap(objects[0]["diagnostics"] as? [String: Any])
+    for key in ["through_first_token", "after_first_token", "request_total"] {
+      let counters = try XCTUnwrap(firstDiagnostics[key] as? [String: Any])
+      XCTAssertTrue(counters["wait_seconds"] is NSNull)
+    }
+    let secondDiagnostics = try XCTUnwrap(objects[1]["diagnostics"] as? [String: Any])
+    let counters = try XCTUnwrap(secondDiagnostics["request_total"] as? [String: Any])
+    XCTAssertEqual(counters["wait_seconds"] as? Double, 0)
   }
 
   @MainActor
@@ -261,6 +339,8 @@ final class ThroughputTests: XCTestCase {
     XCTAssertEqual(L10n.string("Run Benchmark", language: .english), "Run Benchmark")
     XCTAssertEqual(L10n.string("Run Benchmark", language: .traditionalChinese), "執行測試")
     XCTAssertEqual(L10n.string("Run Benchmark", language: .simplifiedChinese), "运行测试")
+    XCTAssertEqual(L10n.string("Compare cache reuse", language: .traditionalChinese), "比較快取重用")
+    XCTAssertEqual(L10n.string("Compare cache reuse", language: .simplifiedChinese), "比较缓存复用")
     let samplingHint = "Throughput uses temperature 0 and seed 42. Other model settings still apply. Fixed sampling does not guarantee identical output across acceleration settings."
     for language in [AppLanguage.traditionalChinese, .simplifiedChinese] {
       XCTAssertNotEqual(L10n.string(samplingHint, language: language), samplingHint)

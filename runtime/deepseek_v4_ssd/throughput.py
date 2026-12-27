@@ -76,7 +76,8 @@ def run_trial(runtime, options, context_length, track, progress, benchmark_conte
         metrics = runtime.metrics.snapshot()
         decode_tps = metrics["decode_tokens_per_second"]
         diagnostics = make_report(runtime.config, before, first, cache_counters(cache),
-                                  metrics, initial_residents, getattr(cache, "resident_count", None))
+                                  metrics, initial_residents, getattr(cache, "resident_count", None),
+                                  measures_expert_wait=getattr(cache, "measures_expert_wait", True))
         return {
             "diagnostics": diagnostics,
             "slots": original_config.slots,
