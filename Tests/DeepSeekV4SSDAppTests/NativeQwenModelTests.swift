@@ -104,6 +104,24 @@ final class NativeQwenModelTests: XCTestCase {
   }
 
   @MainActor
+  func testNativeQwenCatalogCombinesANEWithEightBitWeights() throws {
+    for kind in [ModelKind.qwen3_8FlashNext, .swift1_5Qwen3_8FlashNext] {
+      let model = InstalledModelInfo(url: URL(fileURLWithPath: "/fixture/" + kind.descriptor.directoryName),
+        size: 0, quickIssues: [], hasMTP: false, hasDSpark: false, modelKind: kind,
+        modelID: kind.descriptor.checkpointModelID)
+      var settings = ModelAdvancedSettings.defaults(for: kind)
+      settings.qwen8BitCommonTensors = true
+      settings.anePrefillRatio = 0.25
+      let catalog = try ModelLibrary.makeServerCatalog(models: [model], aliases: [:],
+        settings: [kind: settings], powerSavingLimitGBps: nil)
+      let runtime = try XCTUnwrap(catalog.models.first?.runtime)
+      XCTAssertTrue(runtime.anePrefill)
+      XCTAssertEqual(runtime.anePrefillRatio, 0.25)
+      XCTAssertEqual(runtime.qwen8BitCommonTensors, true)
+    }
+  }
+
+  @MainActor
   func testExistingSettingsAndAliasesSurviveTheEngineChange() throws {
     let suite = "NativeMigration.\(UUID().uuidString)"
     let store = try XCTUnwrap(UserDefaults(suiteName: suite))

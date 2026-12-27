@@ -2711,7 +2711,9 @@ def main() -> None:
         power_saving_limit_gbps=arguments.power_saving_limit_gbps,
     )
     config = _apply_prompt_cache_mode(config, arguments.prompt_cache)
-    if not arguments.model_catalog:
+    # With a model, catalog parsing validates against its actual support package.
+    # Validate eagerly only when no model identity will be available.
+    if not arguments.model_catalog and not arguments.model:
         try:
             validate_runtime_config(config)
         except ValueError as error:
