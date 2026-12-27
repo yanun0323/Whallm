@@ -17,13 +17,6 @@ enum RepackPlanner {
       actual: tensors.keys.filter(isMainExpert),
       label: "routed expert"
     )
-    if includeDSpark {
-      try validateExperts(
-        expected: expectedDSparkExperts(),
-        actual: tensors.keys.filter(isDSparkExpert),
-        label: "DSpark routed expert"
-      )
-    }
 
     var copies: [TensorCopy] = []
     copies.reserveCapacity(tensors.count)
@@ -36,16 +29,9 @@ enum RepackPlanner {
       throw RepackError.invalidPlan("main model has no common tensors")
     }
 
-    let dsparkCommon =
-      includeDSpark
-      ? appendCommonTensors(
-        tensors.values.filter { $0.name.hasPrefix("mtp.") && !isDSparkExpert($0.name) },
-        destination: "dspark/common.bin",
-        copies: &copies
-      ) : (tensors: [], size: 0)
-    if includeDSpark && dsparkCommon.tensors.isEmpty {
-      throw RepackError.invalidPlan("DSpark has no common tensors")
-    }
+    // Preserve the existing copy order so in-progress full installs can resume.
+    let layout = includeDSpark ? try makeDSparkLayout(tensors: tensors) : nil
+    if let layout { copies += layout.copies.prefix(layout.descriptor.commonTensors.count) }
 
     try appendExperts(
       expectedExperts(),
@@ -54,37 +40,14 @@ enum RepackPlanner {
       label: "routed expert",
       copies: &copies
     )
-    if includeDSpark {
-      try appendExperts(
-        expectedDSparkExperts(),
-        tensors: tensors,
-        path: dsparkLayerPath,
-        label: "DSpark routed expert",
-        copies: &copies
-      )
-    }
+    if let layout { copies += layout.copies.dropFirst(layout.descriptor.commonTensors.count) }
 
     let layerSize = UInt64(ModelContract.expertCount) * ModelContract.expertBlobSize
     var files =
       [PlannedFile(path: "common.bin", size: mainCommon.size)]
       + (0..<ModelContract.layerCount).map { PlannedFile(path: layerPath($0), size: layerSize) }
-    if includeDSpark {
-      files.append(PlannedFile(path: "dspark/common.bin", size: dsparkCommon.size))
-      files += (0..<ModelContract.dsparkLayerCount).map {
-        PlannedFile(path: dsparkLayerPath($0), size: layerSize)
-      }
-    }
+    if let layout { files += layout.files }
 
-    let dspark =
-      includeDSpark
-      ? DSparkDescriptor(
-        layerCount: ModelContract.dsparkLayerCount,
-        blockSize: ModelContract.dsparkBlockSize,
-        noiseTokenID: ModelContract.dsparkNoiseTokenID,
-        targetLayerIDs: ModelContract.dsparkTargetLayerIDs,
-        markovRank: ModelContract.dsparkMarkovRank,
-        commonTensors: dsparkCommon.tensors
-      ) : nil
     return RepackPlan(
       formatVersion: 1,
       modelID: ModelContract.modelID,
@@ -97,9 +60,37 @@ enum RepackPlanner {
       files: files,
       commonTensors: mainCommon.tensors,
       expertRegions: ModelContract.expertRegions,
-      dspark: dspark,
+      dspark: layout?.descriptor,
       copies: copies
     )
+  }
+
+  static func makeDSparkLayout(tensors: [String: SafeTensor]) throws -> DSparkLayout {
+    let experts = expectedDSparkExperts()
+    try validateExperts(
+      expected: experts, actual: tensors.keys.filter(isDSparkExpert), label: "DSpark routed expert")
+    var copies: [TensorCopy] = []
+    let common = appendCommonTensors(
+      tensors.values.filter { $0.name.hasPrefix("mtp.") && !isDSparkExpert($0.name) },
+      destination: "dspark/common.bin", copies: &copies)
+    guard !common.tensors.isEmpty else {
+      throw RepackError.invalidPlan("DSpark has no common tensors")
+    }
+    try appendExperts(
+      experts, tensors: tensors, path: dsparkLayerPath, label: "DSpark routed expert", copies: &copies)
+    let layerSize = UInt64(ModelContract.expertCount) * ModelContract.expertBlobSize
+    let files = [PlannedFile(path: "dspark/common.bin", size: common.size)]
+      + (0..<ModelContract.dsparkLayerCount).map {
+        PlannedFile(path: dsparkLayerPath($0), size: layerSize)
+      }
+    let descriptor = DSparkDescriptor(
+      layerCount: ModelContract.dsparkLayerCount,
+      blockSize: ModelContract.dsparkBlockSize,
+      noiseTokenID: ModelContract.dsparkNoiseTokenID,
+      targetLayerIDs: ModelContract.dsparkTargetLayerIDs,
+      markovRank: ModelContract.dsparkMarkovRank,
+      commonTensors: common.tensors)
+    return (files, copies, descriptor)
   }
 
   private struct ExpectedExpert {
