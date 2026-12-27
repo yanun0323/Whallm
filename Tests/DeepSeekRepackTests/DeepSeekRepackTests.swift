@@ -511,11 +511,39 @@ final class DeepSeekRepackTests: XCTestCase {
       XCTAssertTrue(FileManager.default.fileExists(atPath: output.path))
       XCTAssertFalse(FileManager.default.fileExists(atPath: output.appendingPathExtension("partial").path))
       XCTAssertTrue(FileManager.default.fileExists(
-        atPath: output.appendingPathComponent("repack-receipt.json").path))
+        atPath: output.appendingPathComponent("dspark-receipt.json").path))
       XCTAssertFalse(FileManager.default.fileExists(
         atPath: output.appendingPathComponent(".dspark-install.lock").path))
       XCTAssertEqual(try Data(contentsOf: output.appendingPathComponent("common.bin")),
         Data([1, 2, 3, 4]))
+    }
+
+    let mainReceipt = output.appendingPathComponent("repack-receipt.json")
+    let draftReceipt = output.appendingPathComponent("dspark-receipt.json")
+    let savedProgress = try Data(contentsOf: draftReceipt)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: mainReceipt.path))
+    // A mismatched main receipt must fail before touching the installed model.
+    try savedProgress.write(to: mainReceipt)
+    do {
+      _ = try await Repacker(source: source).repair(plan: plan(includeDraft: false),
+        output: output, invalidFiles: ["common.bin"], progress: nil)
+      XCTFail("A mismatched receipt must be rejected")
+    } catch is RepackError {
+      XCTAssertTrue(FileManager.default.fileExists(atPath: output.path))
+      XCTAssertFalse(FileManager.default.fileExists(atPath: output.path + ".partial"))
+      XCTAssertEqual(try Data(contentsOf: mainReceipt), savedProgress)
+    }
+    try FileManager.default.removeItem(at: mainReceipt)
+    for legacy in [false, true] {
+      if legacy { try FileManager.default.moveItem(at: draftReceipt, to: mainReceipt) }
+      let base = output.appendingPathComponent("common.bin")
+      try Data([0, 0, 0, 0]).write(to: base)
+      let repaired = try await Repacker(source: source).repair(plan: plan(includeDraft: false),
+        output: output, invalidFiles: ["common.bin"], progress: nil)
+      XCTAssertTrue(try InstalledModel.audit(manifest: repaired, at: output).isValid)
+      XCTAssertEqual(try Data(contentsOf: base), files["base"])
+      XCTAssertEqual(try Data(contentsOf: draftReceipt), savedProgress)
+      XCTAssertFalse(FileManager.default.fileExists(atPath: mainReceipt.path))
     }
 
     let updates = RepackProgressProbe()
@@ -530,7 +558,7 @@ final class DeepSeekRepackTests: XCTestCase {
     XCTAssertEqual(try Data(contentsOf: output.appendingPathComponent("dspark/common.bin")),
       Data([5, 6, 7, 8]))
     XCTAssertFalse(FileManager.default.fileExists(
-      atPath: output.appendingPathComponent("repack-receipt.json").path))
+      atPath: output.appendingPathComponent("dspark-receipt.json").path))
     let marker = output.appendingPathComponent(".dspark-install.lock")
     XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
     try Data().write(to: marker)

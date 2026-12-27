@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import XCTest
 
 @testable import DeepSeekRepack
@@ -68,6 +69,57 @@ final class XetCheckpointSourceTests: XCTestCase {
     let range = try await source.data(path: "shard.safetensors", range: 2..<6)
     XCTAssertEqual(range, Data("cdef".utf8))
     await source.releaseAll()
+  }
+
+  func testCancellingWholeShardStopsHelperAndRemovesTemporaryFiles() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let executable = directory.appendingPathComponent("slow-file-helper")
+    let marker = directory.appendingPathComponent("helper-info")
+    let script = """
+      #!/bin/sh
+      mkdir -p "$5.download"
+      printf 'partial' > "$5"
+      printf '%s\\n%s\\n' "$5" "$$" > '\(marker.path)'
+      printf '1\\n'
+      exec /bin/sleep 30
+      """
+    try Data(script.utf8).write(to: executable)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+    let runtime = XetRuntime(
+      python: executable, helper: directory.appendingPathComponent("xet_range.py"),
+      runtimeDirectory: directory, pythonHome: nil, sitePackages: nil)
+    let updates = TransferProgressProbe()
+    let task = Task {
+      try await runtime.stage(modelID: "fixture", revision: "fixture", path: "shard.safetensors") {
+        updates.add($0)
+      }
+    }
+    defer { task.cancel() }
+    for _ in 0..<100 where updates.values.isEmpty {
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    XCTAssertEqual(updates.values, [1], "the helper must reach its active transfer")
+    let info = try String(contentsOf: marker, encoding: .utf8).split(separator: "\n")
+    XCTAssertEqual(info.count, 2)
+    let output = URL(fileURLWithPath: String(try XCTUnwrap(info.first)))
+    let pid = try XCTUnwrap(info.last.flatMap { Int32($0) })
+    let download = output.appendingPathExtension("download")
+    XCTAssertTrue(FileManager.default.fileExists(atPath: output.path))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: download.path))
+    task.cancel()
+    do {
+      _ = try await task.value
+      XCTFail("the cancelled Xet helper must not return a staged file")
+    } catch is CancellationError {
+      XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+      XCTAssertFalse(FileManager.default.fileExists(atPath: download.path))
+      let processStatus = kill(pid, 0)
+      let processError = errno
+      XCTAssertEqual(processStatus, -1, "the helper must exit before cleanup finishes")
+      XCTAssertEqual(processError, ESRCH)
+    }
   }
 
   func testLiveXetRangeMatchesCheckpointBytes() async throws {

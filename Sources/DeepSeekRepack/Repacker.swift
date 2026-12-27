@@ -2,6 +2,8 @@ import CryptoKit
 import Darwin
 import Foundation
 
+private let mainReceiptFilename = "repack-receipt.json"
+private let dsparkReceiptFilename = "dspark-receipt.json"
 private let dsparkInstallLockFilename = ".dspark-install.lock"
 
 private final class DownloadProgressTracker: @unchecked Sendable {
@@ -127,7 +129,8 @@ struct Repacker {
     let fileManager = FileManager.default
     let output = output.standardizedFileURL
     let partial = output.appendingPathExtension("partial")
-    let receiptURL = partial.appendingPathComponent("repack-receipt.json")
+    let receiptURL = partial.appendingPathComponent(
+      dsparkInstallBytes == nil ? mainReceiptFilename : dsparkReceiptFilename)
     guard !fileManager.fileExists(atPath: output.path) else {
       throw RepackError.destinationExists(output.path)
     }
@@ -504,7 +507,8 @@ struct Repacker {
     let fileManager = FileManager.default
     let output = output.standardizedFileURL
     let partial = output.appendingPathExtension("partial")
-    let receiptURL = partial.appendingPathComponent("repack-receipt.json")
+    let receiptFilename = installingDSpark ? dsparkReceiptFilename : mainReceiptFilename
+    let receiptURL = partial.appendingPathComponent(receiptFilename)
     guard fileManager.fileExists(atPath: output.path) else {
       throw RepackError.invalidPlan("installed model is missing: \(output.path)")
     }
@@ -537,14 +541,35 @@ struct Repacker {
         }
       }
     }
+    // Old versions restored the main model with DSpark progress under the
+    // ordinary receipt name. Keep those chunks for a later DSpark retry.
+    let main = output.appendingPathComponent(mainReceiptFilename)
+    let draft = output.appendingPathComponent(dsparkReceiptFilename)
+    if fileManager.fileExists(atPath: main.path), !fileManager.fileExists(atPath: draft.path),
+      fileManager.fileExists(atPath: output.appendingPathComponent("dspark").path),
+      let old = try? JSONDecoder().decode(RepackReceipt.self, from: Data(contentsOf: main)),
+      old.formatVersion == 1, old.modelID == plan.modelID, old.revision == plan.revision,
+      let manifest = try? JSONDecoder().decode(InstalledManifest.self,
+        from: Data(contentsOf: output.appendingPathComponent("manifest.json"))),
+      manifest.dspark == nil, manifest.modelID == plan.modelID, manifest.revision == plan.revision
+    {
+      let matchesPlan = try old.planDigest == planDigest(plan)
+      if matchesPlan == installingDSpark {
+        try fileManager.moveItem(at: main, to: draft)
+      }
+    }
+    let active = output.appendingPathComponent(receiptFilename)
+    let resuming = fileManager.fileExists(atPath: active.path)
+    if resuming {
+      _ = try readReceipt(at: active, plan: plan, digest: planDigest(plan))
+    }
+    try Task.checkCancellation()
     try fileManager.moveItem(at: output, to: partial)
     func restoreInstalledModel() throws {
-      guard installingDSpark else { return }
       guard fileManager.fileExists(atPath: partial.path),
         !fileManager.fileExists(atPath: output.path) else { return }
       try fileManager.moveItem(at: partial, to: output)
     }
-    let resuming = fileManager.fileExists(atPath: receiptURL.path)
     var handles: [String: FileHandle] = [:]
     var receipt: RepackReceipt?
     var dirtyFiles = Set<String>()
@@ -650,7 +675,9 @@ struct Repacker {
         )
       }
       for handle in handles.values { try? handle.close() }
-      do { try restoreInstalledModel() }
+      // After a main repair starts writing, keep the resumable partial
+      // installation out of the list of usable models.
+      do { if installingDSpark || receipt == nil { try restoreInstalledModel() } }
       catch {
         throw RepackError.invalidPlan(
           "repair failed (\(failure)); restoring installed model failed: \(error)")
@@ -664,7 +691,7 @@ struct Repacker {
         }.reduce(UInt64(0)) { $0 + $1.length } : nil)
     } catch {
       let failure = error
-      do { try restoreInstalledModel() }
+      do { if installingDSpark { try restoreInstalledModel() } }
       catch {
         throw RepackError.invalidPlan(
           "repair failed (\(failure)); restoring installed model failed: \(error)")
@@ -681,6 +708,16 @@ struct Repacker {
     var completed: [String: String]
   }
 
+  private func readReceipt(at url: URL, plan: RepackPlan, digest: String) throws -> RepackReceipt {
+    let receipt = try JSONDecoder().decode(RepackReceipt.self, from: Data(contentsOf: url))
+    guard receipt.formatVersion == 1, receipt.modelID == plan.modelID,
+      receipt.revision == plan.revision, receipt.planDigest == digest
+    else {
+      throw RepackError.invalidPlan("partial install receipt does not match the repack plan")
+    }
+    return receipt
+  }
+
   private func prepare(
     plan: RepackPlan,
     partial: URL,
@@ -692,7 +729,7 @@ struct Repacker {
     if exists {
       let receipt =
         if fileManager.fileExists(atPath: receiptURL.path) {
-          try JSONDecoder().decode(RepackReceipt.self, from: Data(contentsOf: receiptURL))
+          try readReceipt(at: receiptURL, plan: plan, digest: digest)
         } else {
           RepackReceipt(
             formatVersion: 1,
@@ -702,13 +739,6 @@ struct Repacker {
             completed: [:]
           )
         }
-      guard receipt.formatVersion == 1,
-        receipt.modelID == plan.modelID,
-        receipt.revision == plan.revision,
-        receipt.planDigest == digest
-      else {
-        throw RepackError.invalidPlan("partial install receipt does not match the repack plan")
-      }
       var handles: [String: FileHandle] = [:]
       for file in plan.files {
         let url = try safeFileURL(root: partial, path: file.path)

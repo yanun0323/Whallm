@@ -210,6 +210,9 @@ struct XetRuntime: Sendable {
   ) throws -> StagedXetFile {
     let output = FileManager.default.temporaryDirectory.appending(
       path: "whallm-xet-shard-\(UUID().uuidString)")
+    // The helper's finally block is not guaranteed to run when it is terminated.
+    // runHelper waits for the process to exit before returning or throwing.
+    defer { try? FileManager.default.removeItem(at: output.appendingPathExtension("download")) }
     do {
       try runHelper(
         helper: helper.deletingLastPathComponent().appending(path: "xet_file.py"),
