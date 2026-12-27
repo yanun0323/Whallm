@@ -234,15 +234,19 @@ def _parse_runtime(value: Any, prefix: str, model_kind: str) -> RuntimeConfig:
     except TypeError as error:
         raise ModelCatalogError(f"{prefix} is invalid: {error}") from error
     try:
-        validate_runtime_config(config)
+        # Only native Qwen supports 8-bit resident tensors with ANE enabled.
+        # The support package performs model-specific validation below.
+        descriptor = get_support(model_kind).descriptor
+        native_ane = descriptor.supports("nativeEngine") and descriptor.supports("anePrefill")
+        validate_runtime_config(config, native_ane=native_ane)
     except ValueError as error:
         raise ModelCatalogError(f"{prefix}.{error}") from error
     return config
 
 
-def validate_runtime_config(config: RuntimeConfig) -> None:
+def validate_runtime_config(config: RuntimeConfig, *, native_ane: bool = False) -> None:
     from .qwen_flash_config import validate_flash_config
-    validate_flash_config(config)
+    validate_flash_config(config, native_ane=native_ane)
     from .memory_budget import validate_cache_budgets
     validate_cache_budgets(config)
     integer_minimums = {

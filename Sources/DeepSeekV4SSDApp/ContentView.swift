@@ -1873,6 +1873,21 @@ struct ModelAdvancedView: View {
               value: $settings.memoryLimitGiB
             )
           }
+          if modelKind.descriptor.supports("anePrefill") || modelKind.descriptor.supports("deepseekANEPrefill") {
+            Divider()
+            doubleField(
+              "ANE Prefill share",
+              hint:
+                "Share of query projection output channels assigned to ANE on full prefill chunks. Use 0 for GPU only. The default is 0. See Logs for activation or fallback.",
+              value: anePrefillRatio
+            )
+          }
+          if modelKind.descriptor.supports("deepseekANEPrefill") {
+            Divider()
+            toggleField("Use ANE for prefill",
+              hint: "Also set ANE Prefill share above 0. Falls back to GPU when unavailable. May change rounding; see Logs for status.",
+              value: optionalToggle(\.deepSeekANEPrefill, defaultValue: false))
+          }
           // Hidden for Qwen; see ModelAdvancedSettings.applyQwenFixedTuning.
           if showsTuningControls {
             Divider()
@@ -1887,15 +1902,6 @@ struct ModelAdvancedView: View {
               hint: "Number of input tokens processed together by MoE. 0 selects automatically.",
               value: moePrefillStepSize
             )
-            if modelKind.descriptor.supports("anePrefill") || modelKind.descriptor.supports("deepseekANEPrefill") {
-              Divider()
-              doubleField(
-                "ANE Prefill share",
-                hint:
-                  "Share of query projection output channels assigned to ANE on full prefill chunks. Use 0 for GPU only. The default is 0. See Logs for activation or fallback.",
-                value: anePrefillRatio
-              )
-            }
             if modelKind.descriptor.supports("layerMajorPrefill") {
               Divider()
               toggleField(
@@ -1952,13 +1958,6 @@ struct ModelAdvancedView: View {
                 hint: "Processes the decoder tail needed to rebuild its attention windows.",
                 value: optionalToggle(\.cedPrefill, defaultValue: false))
               .disabled(!settings.layerMajorPrefill || settings.dsparkEnabled)
-            }
-            if modelKind.descriptor.supports("deepseekANEPrefill") {
-              Divider()
-              toggleField("Use ANE for prefill",
-                hint: "Also set ANE Prefill share above 0. Falls back to GPU when unavailable. May change rounding; see Logs for status.",
-                value: optionalToggle(\.deepSeekANEPrefill, defaultValue: false))
-
             }
             if modelKind.descriptor.supports("groupedExperts") {
               Divider()

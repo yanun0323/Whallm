@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import tempfile
 import threading
 import unittest
 from contextlib import redirect_stderr
+from dataclasses import asdict
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -899,6 +901,69 @@ class QwenSamplingServerTests(unittest.TestCase):
         finally:
             runtime.response_chunks = None
             runtime.parsed_turn = AssistantTurn("Hello", "", ())
+
+
+class ServerANEConfigTests(unittest.TestCase):
+    # Exercise the server's startup path while replacing the socket and model load.
+    # Real configuration parsing and model-specific validation still run.
+    def _start(self, argv, installed=None):
+        from deepseek_v4_ssd import server
+        with patch("sys.argv", ["whallm-server", *argv]), \
+             patch.object(server, "OpenAIServer") as fake_server, \
+             patch.object(server, "ModelManager") as fake_manager, \
+             patch.object(server.InstalledModel, "open", return_value=installed):
+            fake_server.return_value.server_port = 11434
+            server.main()
+            return fake_manager.call_args.args[0]
+
+    @staticmethod
+    def _catalog(kind, **settings):
+        from deepseek_v4_ssd.model_manager import MODEL_IDS
+        runtime = asdict(RuntimeConfig())
+        runtime.update(settings)
+        return {"version": 1, "models": [{
+            "id": MODEL_IDS[kind], "alias": None, "path": "/tmp/model",
+            "model_kind": kind, "runtime": runtime,
+            "defaults": {"max_tokens": 100, "temperature": 0.2, "top_p": 0.95, "top_k": 20},
+            "warmup_prompt_path": None,
+        }]}
+
+    def test_native_qwen_catalog_loads_eight_bit_ane_through_server(self):
+        for kind in ("qwen3.8-flash-next", "swift1.5-qwen3.8-flash-next"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:
+                catalog = Path(directory) / "models.json"
+                catalog.write_text(json.dumps(self._catalog(
+                    kind, qwen_8bit_common_tensors=True, ane_prefill=True,
+                    ane_prefill_ratio=0.25)))
+                specs = self._start(["--model-catalog", str(catalog)])
+                self.assertEqual(specs[0].model_kind, kind)
+                self.assertTrue(specs[0].runtime.qwen_8bit_common_tensors)
+                self.assertTrue(specs[0].runtime.ane_prefill)
+                self.assertEqual(specs[0].runtime.ane_prefill_ratio, 0.25)
+
+    def test_native_qwen_command_line_loads_eight_bit_ane_through_server(self):
+        for kind in ("qwen3.8-flash-next", "swift1.5-qwen3.8-flash-next"):
+            with self.subTest(kind=kind):
+                installed = SimpleNamespace(model_kind=kind, has_mtp=False)
+                specs = self._start(["--model", "/tmp/model", "--qwen-8bit-common-tensors",
+                                     "--ane-prefill-ratio", "0.25"], installed)
+                self.assertEqual(specs[0].model_kind, kind)
+                self.assertTrue(specs[0].runtime.qwen_8bit_common_tensors)
+                self.assertTrue(specs[0].runtime.ane_prefill)
+                self.assertEqual(specs[0].runtime.ane_prefill_ratio, 0.25)
+
+    def test_server_rejects_unsupported_and_inconsistent_ane_settings(self):
+        for kind, options in (
+            ("deepseek-v4", {"qwen_8bit_common_tensors": True,
+                             "ane_prefill": True, "ane_prefill_ratio": 0.25}),
+            ("qwen3.8-flash-next", {"qwen_8bit_common_tensors": True,
+                                    "ane_prefill": False, "ane_prefill_ratio": 0.25}),
+        ):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:
+                catalog = Path(directory) / "models.json"
+                catalog.write_text(json.dumps(self._catalog(kind, **options)))
+                with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                    self._start(["--model-catalog", str(catalog)])
 
 
 class ServerArgumentTests(unittest.TestCase):
